@@ -705,6 +705,9 @@ static size_t write_items_while_fast(struct checkout *state)
 	uint64_t start = getnanotime();
 	const char *env = getenv("GIT_TEST_CHECKOUT_SLOW_WRITE_US");
 	size_t i, slow = 0;
+	/* drop! calibration: GIT_CALIB_TIMES=<file> appends per-entry write times */
+	uint64_t *calib = getenv("GIT_CALIB_TIMES") ?
+		xcalloc(parallel_checkout.nr, sizeof(uint64_t)) : NULL;
 
 	if (env && *env)
 		slow_write_ns = strtoumax(env, NULL, 10) * 1000;
@@ -726,10 +729,23 @@ static size_t write_items_while_fast(struct checkout *state)
 
 		t = getnanotime();
 		write_pc_item(pc_item, state);
-		if (getnanotime() - t >= slow_write_ns)
+		t = getnanotime() - t;
+		if (calib)
+			calib[i] = t;
+		if (t >= slow_write_ns)
 			slow++;
 		if (pc_item->status != PC_ITEM_COLLIDED)
 			advance_progress_meter();
+	}
+
+	if (calib) {
+		FILE *f = fopen(getenv("GIT_CALIB_TIMES"), "a");
+		size_t j;
+		for (j = 0; j < i; j++)
+			fprintf(f, "%s%"PRIuMAX, j ? "," : "", (uintmax_t)calib[j]);
+		fputc('\n', f);
+		fclose(f);
+		free(calib);
 	}
 
 	trace2_data_intmax("pcheckout", NULL, "adaptive/sequential",
