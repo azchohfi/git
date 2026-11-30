@@ -16,6 +16,7 @@
 #include "odb/streaming.h"
 #include "symlinks.h"
 #include "thread-utils.h"
+#include "trace.h"
 #include "trace2.h"
 
 struct pc_worker {
@@ -41,9 +42,34 @@ enum pc_status parallel_checkout_status(void)
 static const int DEFAULT_THRESHOLD_FOR_PARALLELISM = 100;
 static const int DEFAULT_NUM_WORKERS = 1;
 
+/*
+ * Platforms where writing a file can be slow for reasons other than the
+ * disk (e.g. real-time anti-virus scanning on Windows) can opt into an
+ * adaptive default: when neither `checkout.workers` nor
+ * `checkout.thresholdForParallelism` is configured, the queued entries are
+ * written sequentially at first, and handed over to workers only if those
+ * writes turn out to be slow. Writes that are cheap stay sequential, where
+ * starting workers would only add overhead.
+ */
+#ifndef PARALLEL_CHECKOUT_ADAPTIVE
+#define PARALLEL_CHECKOUT_ADAPTIVE 0
+#endif
+static const int ADAPTIVE_NUM_WORKERS = 4;
+/* Write at least this many entries before judging the write speed. */
+static const size_t ADAPTIVE_MIN_PROBE = 50;
+/* Only start workers if at least this many entries are left to write. */
+static const size_t ADAPTIVE_MIN_REMAINING = 100;
+/* Writes taking at least this long count as slow. */
+static const uint64_t ADAPTIVE_SLOW_WRITE_NS = 500000;
+
+static int adaptive;
+
 void get_parallel_checkout_configs(int *num_workers, int *threshold)
 {
 	char *env_workers = getenv("GIT_TEST_CHECKOUT_WORKERS");
+	int workers_unset, threshold_unset;
+
+	adaptive = 0;
 
 	if (env_workers && *env_workers) {
 		if (strtol_i(env_workers, 10, num_workers)) {
@@ -57,13 +83,25 @@ void get_parallel_checkout_configs(int *num_workers, int *threshold)
 		return;
 	}
 
-	if (repo_config_get_int(the_repository, "checkout.workers", num_workers))
+	workers_unset = repo_config_get_int(the_repository, "checkout.workers",
+					    num_workers);
+	if (workers_unset)
 		*num_workers = DEFAULT_NUM_WORKERS;
 	else if (*num_workers < 1)
 		*num_workers = online_cpus();
 
-	if (repo_config_get_int(the_repository, "checkout.thresholdForParallelism", threshold))
+	threshold_unset = repo_config_get_int(the_repository,
+					      "checkout.thresholdForParallelism",
+					      threshold);
+	if (threshold_unset)
 		*threshold = DEFAULT_THRESHOLD_FOR_PARALLELISM;
+
+	if (PARALLEL_CHECKOUT_ADAPTIVE && workers_unset && threshold_unset) {
+		adaptive = 1;
+		*num_workers = online_cpus() < ADAPTIVE_NUM_WORKERS ?
+			       online_cpus() : ADAPTIVE_NUM_WORKERS;
+		*threshold = ADAPTIVE_MIN_PROBE + ADAPTIVE_MIN_REMAINING;
+	}
 }
 
 void init_parallel_checkout(void)
@@ -464,11 +502,12 @@ static void send_batch(int fd, size_t start, size_t nr)
 	sigchain_pop(SIGPIPE);
 }
 
-static struct pc_worker *setup_workers(struct checkout *state, int num_workers)
+static struct pc_worker *setup_workers(struct checkout *state, int num_workers,
+				       size_t batch_beginning)
 {
 	struct pc_worker *workers;
 	int i, workers_with_one_extra_item;
-	size_t base_batch_size, batch_beginning = 0;
+	size_t base_batch_size, nr = parallel_checkout.nr - batch_beginning;
 
 	ALLOC_ARRAY(workers, num_workers);
 
@@ -487,8 +526,8 @@ static struct pc_worker *setup_workers(struct checkout *state, int num_workers)
 			die("failed to spawn checkout worker");
 	}
 
-	base_batch_size = parallel_checkout.nr / num_workers;
-	workers_with_one_extra_item = parallel_checkout.nr % num_workers;
+	base_batch_size = nr / num_workers;
+	workers_with_one_extra_item = nr % num_workers;
 
 	for (i = 0; i < num_workers; i++) {
 		struct pc_worker *worker = &workers[i];
@@ -656,9 +695,55 @@ static void write_items_sequentially(struct checkout *state)
 	}
 }
 
+/*
+ * Write the queued items sequentially, as long as that is fast. Return the
+ * number of items written; the rest are left for the workers.
+ */
+static size_t write_items_while_fast(struct checkout *state)
+{
+	uint64_t slow_write_ns = ADAPTIVE_SLOW_WRITE_NS;
+	uint64_t start = getnanotime();
+	const char *env = getenv("GIT_TEST_CHECKOUT_SLOW_WRITE_US");
+	size_t i, slow = 0;
+
+	if (env && *env)
+		slow_write_ns = strtoumax(env, NULL, 10) * 1000;
+
+	flush_fscache();
+	for (i = 0; i < parallel_checkout.nr; i++) {
+		struct parallel_checkout_item *pc_item = &parallel_checkout.items[i];
+		uint64_t t;
+
+		/*
+		 * Hand the rest over once most of the writes so far were slow.
+		 * Counting slow writes, instead of adding up their times, keeps
+		 * a single stall from deciding.
+		 */
+		if (i >= ADAPTIVE_MIN_PROBE &&
+		    parallel_checkout.nr - i >= ADAPTIVE_MIN_REMAINING &&
+		    2 * slow > i)
+			break;
+
+		t = getnanotime();
+		write_pc_item(pc_item, state);
+		if (getnanotime() - t >= slow_write_ns)
+			slow++;
+		if (pc_item->status != PC_ITEM_COLLIDED)
+			advance_progress_meter();
+	}
+
+	trace2_data_intmax("pcheckout", NULL, "adaptive/sequential",
+			   (intmax_t)i);
+	trace2_data_intmax("pcheckout", NULL, "adaptive/slow", (intmax_t)slow);
+	trace2_data_intmax("pcheckout", NULL, "adaptive/sequential_us",
+			   (intmax_t)((getnanotime() - start) / 1000));
+	return i;
+}
+
 int run_parallel_checkout(struct checkout *state, int num_workers, int threshold,
 			  struct progress *progress, unsigned int *progress_cnt)
 {
+	size_t written = 0;
 	int ret;
 
 	if (parallel_checkout.status != PC_ACCEPTING_ENTRIES)
@@ -681,9 +766,14 @@ int run_parallel_checkout(struct checkout *state, int num_workers, int threshold
 	if (num_workers <= 1 || parallel_checkout.nr < threshold) {
 		write_items_sequentially(state);
 	} else {
-		struct pc_worker *workers = setup_workers(state, num_workers);
-		gather_results_from_workers(workers, num_workers);
-		finish_workers(workers, num_workers);
+		if (adaptive)
+			written = write_items_while_fast(state);
+		if (written < parallel_checkout.nr) {
+			struct pc_worker *workers =
+				setup_workers(state, num_workers, written);
+			gather_results_from_workers(workers, num_workers);
+			finish_workers(workers, num_workers);
+		}
 	}
 
 	ret = handle_results(state);
