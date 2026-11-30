@@ -40,6 +40,14 @@ located on SSDs or over NFS. For repositories on spinning disks and/or machines
 with a small number of cores, the default sequential checkout often performs
 better. The size and compression level of a repository might also influence how
 well the parallel version performs.
++
+On Windows, if neither this setting nor `checkout.thresholdForParallelism` is
+set, Git decides by itself. It writes the files one by one, as with a single
+worker, and times each write. Once at least 50 files are written and most of
+them took 0.5 milliseconds or longer, e.g. because an anti-virus scanner
+inspects every new file, it queues the remaining files and, if there are at
+least 100 of them, hands them to four workers, or to as many as there are
+logical cores if that is fewer.
 
 `checkout.thresholdForParallelism`::
 	When running parallel checkout with a small number of files, the cost

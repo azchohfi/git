@@ -41,9 +41,39 @@ enum pc_status parallel_checkout_status(void)
 static const int DEFAULT_THRESHOLD_FOR_PARALLELISM = 100;
 static const int DEFAULT_NUM_WORKERS = 1;
 
+/*
+ * Platforms where writing a file can be slow for reasons other than the
+ * disk (e.g. real-time anti-virus scanning on Windows) can opt into an
+ * adaptive default, used when neither `checkout.workers` nor
+ * `checkout.thresholdForParallelism` is configured. The entries are then
+ * written right away, as without parallel checkout, and each write is
+ * timed. Only once most of those writes turn out to be slow are the
+ * remaining entries queued for the workers. Where writes are cheap,
+ * checkout stays exactly as it is without parallel checkout.
+ */
+#ifndef PARALLEL_CHECKOUT_ADAPTIVE
+#define PARALLEL_CHECKOUT_ADAPTIVE 0
+#endif
+static const int ADAPTIVE_NUM_WORKERS = 4;
+/* Write at least this many entries before judging the write speed. */
+static const size_t ADAPTIVE_MIN_PROBE = 50;
+/* Only start workers if at least this many entries were queued. */
+static const int ADAPTIVE_MIN_QUEUE = 100;
+/* Writes taking at least this long count as slow. */
+static const uint64_t ADAPTIVE_SLOW_WRITE_NS = 500000;
+
+static struct {
+	int enabled, probing, pending;
+	uint64_t slow_write_ns;
+	size_t timed, slow;
+} adaptive;
+
 void get_parallel_checkout_configs(int *num_workers, int *threshold)
 {
 	char *env_workers = getenv("GIT_TEST_CHECKOUT_WORKERS");
+	int workers_unset, threshold_unset;
+
+	adaptive.enabled = 0;
 
 	if (env_workers && *env_workers) {
 		if (strtol_i(env_workers, 10, num_workers)) {
@@ -57,21 +87,51 @@ void get_parallel_checkout_configs(int *num_workers, int *threshold)
 		return;
 	}
 
-	if (repo_config_get_int(the_repository, "checkout.workers", num_workers))
+	workers_unset = repo_config_get_int(the_repository, "checkout.workers",
+					    num_workers);
+	if (workers_unset)
 		*num_workers = DEFAULT_NUM_WORKERS;
 	else if (*num_workers < 1)
 		*num_workers = online_cpus();
 
-	if (repo_config_get_int(the_repository, "checkout.thresholdForParallelism", threshold))
+	threshold_unset = repo_config_get_int(the_repository,
+					      "checkout.thresholdForParallelism",
+					      threshold);
+	if (threshold_unset)
 		*threshold = DEFAULT_THRESHOLD_FOR_PARALLELISM;
+
+	if (PARALLEL_CHECKOUT_ADAPTIVE && workers_unset && threshold_unset) {
+		adaptive.enabled = 1;
+		*num_workers = online_cpus() < ADAPTIVE_NUM_WORKERS ?
+			       online_cpus() : ADAPTIVE_NUM_WORKERS;
+		*threshold = ADAPTIVE_MIN_QUEUE;
+	}
 }
 
 void init_parallel_checkout(void)
 {
+	const char *env = getenv("GIT_TEST_CHECKOUT_SLOW_WRITE_US");
+
 	if (parallel_checkout.status != PC_UNINITIALIZED)
 		BUG("parallel checkout already initialized");
 
 	parallel_checkout.status = PC_ACCEPTING_ENTRIES;
+
+	adaptive.probing = adaptive.enabled;
+	adaptive.pending = 0;
+	adaptive.timed = adaptive.slow = 0;
+	adaptive.slow_write_ns = env && *env ?
+		strtoumax(env, NULL, 10) * 1000 : ADAPTIVE_SLOW_WRITE_NS;
+}
+
+void parallel_checkout_wrote_entry(uint64_t ns)
+{
+	if (!adaptive.pending)
+		return;
+	adaptive.pending = 0;
+	adaptive.timed++;
+	if (ns >= adaptive.slow_write_ns)
+		adaptive.slow++;
 }
 
 static void finish_parallel_checkout(void)
@@ -159,6 +219,21 @@ int enqueue_checkout(struct cache_entry *ce, struct conv_attrs *ca,
 	if (parallel_checkout.status != PC_ACCEPTING_ENTRIES ||
 	    !is_eligible_for_parallel_checkout(ce, ca))
 		return -1;
+
+	if (adaptive.probing) {
+		/*
+		 * Let the caller write the entry, until enough writes were
+		 * timed and most of them were slow. Counting slow writes,
+		 * instead of adding up their times, keeps a single stall from
+		 * deciding.
+		 */
+		if (adaptive.timed < ADAPTIVE_MIN_PROBE ||
+		    2 * adaptive.slow <= adaptive.timed) {
+			adaptive.pending = 1;
+			return -1;
+		}
+		adaptive.probing = 0;
+	}
 
 	ALLOC_GROW(parallel_checkout.items, parallel_checkout.nr + 1,
 		   parallel_checkout.alloc);
@@ -667,6 +742,16 @@ int run_parallel_checkout(struct checkout *state, int num_workers, int threshold
 	parallel_checkout.status = PC_RUNNING;
 	parallel_checkout.progress = progress;
 	parallel_checkout.progress_cnt = progress_cnt;
+
+	if (adaptive.enabled) {
+		trace2_data_intmax("pcheckout", NULL, "adaptive/timed",
+				   (intmax_t)adaptive.timed);
+		trace2_data_intmax("pcheckout", NULL, "adaptive/slow",
+				   (intmax_t)adaptive.slow);
+		trace2_data_intmax("pcheckout", NULL, "adaptive/queued",
+				   (intmax_t)parallel_checkout.nr);
+		adaptive.probing = adaptive.pending = 0;
+	}
 
 	if (parallel_checkout.nr < num_workers)
 		num_workers = parallel_checkout.nr;

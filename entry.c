@@ -15,6 +15,7 @@
 #include "fsmonitor.h"
 #include "entry.h"
 #include "parallel-checkout.h"
+#include "trace.h"
 
 static void create_directories(const char *path, int path_len,
 			       const struct checkout *state)
@@ -502,6 +503,8 @@ int checkout_entry_ca(struct cache_entry *ce, struct conv_attrs *ca,
 	static struct strbuf path = STRBUF_INIT;
 	struct stat st;
 	struct conv_attrs ca_buf;
+	uint64_t start;
+	int ret;
 
 	if (ce->ce_flags & CE_WT_REMOVE) {
 		if (topath)
@@ -605,7 +608,10 @@ int checkout_entry_ca(struct cache_entry *ce, struct conv_attrs *ca,
 	if (!enqueue_checkout(ce, ca, nr_checkouts))
 		return 0;
 
-	return write_entry(ce, path.buf, ca, state, 0, nr_checkouts);
+	start = getnanotime();
+	ret = write_entry(ce, path.buf, ca, state, 0, nr_checkouts);
+	parallel_checkout_wrote_entry(getnanotime() - start);
+	return ret;
 }
 
 void unlink_entry(const struct cache_entry *ce, const char *super_prefix)

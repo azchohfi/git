@@ -28,12 +28,19 @@ void init_parallel_checkout(void);
 
 /*
  * Return -1 if parallel checkout is currently not accepting entries or if the
- * entry is not eligible for parallel checkout. Otherwise, enqueue the entry
- * for later write and return 0.
+ * entry is not eligible for parallel checkout, or, with the adaptive default,
+ * if the caller should write the entry itself for now. Otherwise, enqueue the
+ * entry for later write and return 0.
  */
 int enqueue_checkout(struct cache_entry *ce, struct conv_attrs *ca,
 		     int *checkout_counter);
 size_t pc_queue_size(void);
+
+/*
+ * Tell the adaptive default how long writing the entry that enqueue_checkout()
+ * last returned -1 for took, in nanoseconds.
+ */
+void parallel_checkout_wrote_entry(uint64_t ns);
 
 /*
  * Write all the queued entries, returning 0 on success. If the number of
