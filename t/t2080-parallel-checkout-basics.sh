@@ -356,4 +356,49 @@ test_expect_success MINGW 'checkout caps workers at the poll limit' '
 	verify_checkout many-workers
 '
 
+# Without checkout.workers and checkout.thresholdForParallelism, Windows writes
+# the first entries sequentially and starts workers for the rest only if those
+# writes were slow. GIT_TEST_CHECKOUT_SLOW_WRITE_US overrides what counts as
+# slow, so that both outcomes can be tested.
+test_expect_success MINGW 'adaptive default starts workers only for slow writes' '
+	test_when_finished "rm -rf adaptive" &&
+	git init adaptive &&
+	(
+		cd adaptive &&
+		for i in $(test_seq 150)
+		do
+			echo $i >file$i || return 1
+		done &&
+		git add . &&
+		git commit -q -m files &&
+
+		workers=$(test-tool online-cpus) &&
+		if test $workers -gt 4
+		then
+			workers=4
+		elif test $workers -lt 2
+		then
+			workers=0
+		fi &&
+
+		rm file* &&
+		test_checkout_workers 0 env GIT_TEST_CHECKOUT_SLOW_WRITE_US=1000000 \
+			git checkout -- . &&
+		rm file* &&
+		test_checkout_workers 0 env GIT_TEST_CHECKOUT_SLOW_WRITE_US=0 \
+			git checkout -- ":!file1" &&
+		rm file* &&
+		test_checkout_workers $workers env GIT_TEST_CHECKOUT_SLOW_WRITE_US=0 \
+			GIT_TRACE2_EVENT="$(pwd)/adaptive.trace" git checkout -- . &&
+		if test $workers -gt 0
+		then
+			grep "\"adaptive/sequential\",\"value\":\"50\"" adaptive.trace
+		fi &&
+		rm adaptive.trace file* &&
+		test_checkout_workers 0 env GIT_TEST_CHECKOUT_SLOW_WRITE_US=0 \
+			git -c checkout.thresholdForParallelism=1 checkout -- .
+	) &&
+	verify_checkout adaptive
+'
+
 test_done
