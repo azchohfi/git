@@ -324,6 +324,8 @@ int win32_fsync_no_flush(int fd);
 #define FSYNC_COMPONENTS_PLATFORM_DEFAULT (FSYNC_COMPONENTS_DEFAULT | FSYNC_COMPONENT_LOOSE_OBJECT)
 #define FSYNC_METHOD_DEFAULT (FSYNC_METHOD_BATCH)
 #define PARALLEL_CHECKOUT_ADAPTIVE 1
+int mingw_is_dev_drive(const char *path);
+#define PARALLEL_CHECKOUT_IS_DEV_DRIVE(path) mingw_is_dev_drive(path)
 
 struct rlimit {
 	unsigned int rlim_cur;

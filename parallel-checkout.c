@@ -50,9 +50,16 @@ static const int DEFAULT_NUM_WORKERS = 1;
  * timed. Only once most of those writes turn out to be slow are the
  * remaining entries queued for the workers. Where writes are cheap,
  * checkout stays exactly as it is without parallel checkout.
+ *
+ * Writes to a Dev Drive are cheap, but with enough cores the workers still
+ * pay off for large checkouts. So on a Dev Drive the remaining entries are
+ * also queued once enough of them were written, however fast that was.
  */
 #ifndef PARALLEL_CHECKOUT_ADAPTIVE
 #define PARALLEL_CHECKOUT_ADAPTIVE 0
+#endif
+#ifndef PARALLEL_CHECKOUT_IS_DEV_DRIVE
+#define PARALLEL_CHECKOUT_IS_DEV_DRIVE(path) 0
 #endif
 static const int ADAPTIVE_NUM_WORKERS = 4;
 /* Write at least this many entries before judging the write speed. */
@@ -61,9 +68,12 @@ static const size_t ADAPTIVE_MIN_PROBE = 50;
 static const int ADAPTIVE_MIN_QUEUE = 100;
 /* Writes taking at least this long count as slow. */
 static const uint64_t ADAPTIVE_SLOW_WRITE_NS = 500000;
+/* On a Dev Drive with this many logical CPUs, queue after this many writes. */
+static const int ADAPTIVE_DEV_DRIVE_MIN_CPUS = 8;
+static const size_t ADAPTIVE_DEV_DRIVE_PROBE = 500;
 
 static struct {
-	int enabled, probing, pending;
+	int enabled, probing, pending, dev_drive;
 	uint64_t slow_write_ns;
 	size_t timed, slow;
 } adaptive;
@@ -122,6 +132,11 @@ void init_parallel_checkout(void)
 	adaptive.timed = adaptive.slow = 0;
 	adaptive.slow_write_ns = env && *env ?
 		strtoumax(env, NULL, 10) * 1000 : ADAPTIVE_SLOW_WRITE_NS;
+	/* Entries are written relative to the current directory. */
+	adaptive.dev_drive = adaptive.enabled &&
+		git_env_bool("GIT_TEST_CHECKOUT_DEV_DRIVE",
+			     online_cpus() >= ADAPTIVE_DEV_DRIVE_MIN_CPUS &&
+			     PARALLEL_CHECKOUT_IS_DEV_DRIVE("."));
 }
 
 void parallel_checkout_wrote_entry(uint64_t ns)
@@ -223,12 +238,14 @@ int enqueue_checkout(struct cache_entry *ce, struct conv_attrs *ca,
 	if (adaptive.probing) {
 		/*
 		 * Let the caller write the entry, until enough writes were
-		 * timed and most of them were slow. Counting slow writes,
-		 * instead of adding up their times, keeps a single stall from
-		 * deciding.
+		 * timed and most of them were slow, or enough were written to
+		 * a Dev Drive. Counting slow writes, instead of adding up their
+		 * times, keeps a single stall from deciding.
 		 */
-		if (adaptive.timed < ADAPTIVE_MIN_PROBE ||
-		    2 * adaptive.slow <= adaptive.timed) {
+		if ((adaptive.timed < ADAPTIVE_MIN_PROBE ||
+		     2 * adaptive.slow <= adaptive.timed) &&
+		    (!adaptive.dev_drive ||
+		     adaptive.timed < ADAPTIVE_DEV_DRIVE_PROBE)) {
 			adaptive.pending = 1;
 			return -1;
 		}
@@ -750,6 +767,8 @@ int run_parallel_checkout(struct checkout *state, int num_workers, int threshold
 				   (intmax_t)adaptive.slow);
 		trace2_data_intmax("pcheckout", NULL, "adaptive/queued",
 				   (intmax_t)parallel_checkout.nr);
+		trace2_data_intmax("pcheckout", NULL, "adaptive/dev_drive",
+				   adaptive.dev_drive);
 		adaptive.probing = adaptive.pending = 0;
 	}
 

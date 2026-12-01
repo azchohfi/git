@@ -358,8 +358,10 @@ test_expect_success MINGW 'checkout caps workers at the poll limit' '
 
 # Without checkout.workers and checkout.thresholdForParallelism, Windows writes
 # and times the first entries as usual, and queues the rest for the workers
-# only if most of those writes were slow. GIT_TEST_CHECKOUT_SLOW_WRITE_US
-# overrides what counts as slow, so that both outcomes can be tested.
+# only if most of those writes were slow, or, on a Dev Drive, after 500 writes.
+# GIT_TEST_CHECKOUT_SLOW_WRITE_US overrides what counts as slow and
+# GIT_TEST_CHECKOUT_DEV_DRIVE whether the worktree is on a Dev Drive, so that
+# all outcomes can be tested.
 test_expect_success MINGW 'adaptive default starts workers only for slow writes' '
 	test_when_finished "rm -rf adaptive" &&
 	git init adaptive &&
@@ -396,7 +398,26 @@ test_expect_success MINGW 'adaptive default starts workers only for slow writes'
 		fi &&
 		rm adaptive.trace file* &&
 		test_checkout_workers 0 env GIT_TEST_CHECKOUT_SLOW_WRITE_US=0 \
-			git -c checkout.thresholdForParallelism=1 checkout -- .
+			git -c checkout.thresholdForParallelism=1 checkout -- . &&
+
+		for i in $(test_seq 151 600)
+		do
+			echo $i >file$i || return 1
+		done &&
+		git add . &&
+		git commit -q -m more &&
+		rm file* &&
+		test_checkout_workers 0 env GIT_TEST_CHECKOUT_DEV_DRIVE=0 \
+			GIT_TEST_CHECKOUT_SLOW_WRITE_US=1000000 git checkout -- . &&
+		rm file* &&
+		test_checkout_workers $workers env GIT_TEST_CHECKOUT_DEV_DRIVE=1 \
+			GIT_TEST_CHECKOUT_SLOW_WRITE_US=1000000 \
+			GIT_TRACE2_EVENT="$(pwd)/adaptive.trace" git checkout -- . &&
+		if test $workers -gt 0
+		then
+			grep "\"adaptive/timed\",\"value\":\"500\"" adaptive.trace
+		fi &&
+		rm adaptive.trace
 	) &&
 	verify_checkout adaptive
 '

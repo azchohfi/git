@@ -47,7 +47,9 @@ worker, and times each write. Once at least 50 files are written and most of
 them took 0.5 milliseconds or longer, e.g. because an anti-virus scanner
 inspects every new file, it queues the remaining files and, if there are at
 least 100 of them, hands them to four workers, or to as many as there are
-logical cores if that is fewer.
+logical cores if that is fewer. On a Dev Drive, on a machine with at least
+eight logical cores, it does the same after 500 files, however fast they were
+written.
 
 `checkout.thresholdForParallelism`::
 	When running parallel checkout with a small number of files, the cost

@@ -1214,6 +1214,34 @@ int mingw_chdir(const char *dirname)
 	return result;
 }
 
+#ifndef PERSISTENT_VOLUME_STATE_DEV_VOLUME
+#define PERSISTENT_VOLUME_STATE_DEV_VOLUME 0x00002000
+#endif
+
+int mingw_is_dev_drive(const char *path)
+{
+	FILE_FS_PERSISTENT_VOLUME_INFORMATION in = { 0 }, out = { 0 };
+	wchar_t wpath[MAX_LONG_PATH];
+	HANDLE hnd;
+	DWORD size;
+	int ret;
+
+	if (xutftowcs_long_path(wpath, path) < 0)
+		return 0;
+	hnd = CreateFileW(wpath, 0,
+			FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+			OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+	if (hnd == INVALID_HANDLE_VALUE)
+		return 0;
+	in.Version = 1;
+	in.FlagMask = PERSISTENT_VOLUME_STATE_DEV_VOLUME;
+	ret = DeviceIoControl(hnd, FSCTL_QUERY_PERSISTENT_VOLUME_STATE,
+			      &in, sizeof(in), &out, sizeof(out), &size, NULL) &&
+	      (out.VolumeFlags & PERSISTENT_VOLUME_STATE_DEV_VOLUME);
+	CloseHandle(hnd);
+	return ret;
+}
+
 int mingw_chmod(const char *filename, int mode)
 {
 	wchar_t wfilename[MAX_LONG_PATH];
