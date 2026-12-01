@@ -130,6 +130,11 @@ void init_parallel_checkout(void)
 		strtoumax(env, NULL, 10) * 1000 : ADAPTIVE_SLOW_WRITE_NS;
 }
 
+/* drop! calibration: GIT_CALIB_TIMES=<file> appends the timed writes, in ns */
+static uint64_t *calib;
+static size_t calib_nr, calib_alloc;
+static int calib_on = -1;
+
 void parallel_checkout_wrote_entry(uint64_t ns)
 {
 	if (!adaptive.pending)
@@ -138,6 +143,27 @@ void parallel_checkout_wrote_entry(uint64_t ns)
 	adaptive.timed++;
 	if (ns >= adaptive.slow_write_ns)
 		adaptive.slow++;
+	if (calib_on < 0)
+		calib_on = !!getenv("GIT_CALIB_TIMES");
+	if (calib_on) {
+		ALLOC_GROW(calib, calib_nr + 1, calib_alloc);
+		calib[calib_nr++] = ns;
+	}
+}
+
+static void calib_dump(void)
+{
+	FILE *f;
+	size_t j;
+
+	if (!calib_nr)
+		return;
+	f = fopen(getenv("GIT_CALIB_TIMES"), "a");
+	for (j = 0; j < calib_nr; j++)
+		fprintf(f, "%s%"PRIuMAX, j ? "," : "", (uintmax_t)calib[j]);
+	fputc('\n', f);
+	fclose(f);
+	calib_nr = 0;
 }
 
 static void finish_parallel_checkout(void)
@@ -759,6 +785,7 @@ int run_parallel_checkout(struct checkout *state, int num_workers, int threshold
 		trace2_data_intmax("pcheckout", NULL, "adaptive/queued",
 				   (intmax_t)parallel_checkout.nr);
 		adaptive.probing = adaptive.pending = 0;
+		calib_dump();
 	}
 
 	if (parallel_checkout.nr < num_workers)
