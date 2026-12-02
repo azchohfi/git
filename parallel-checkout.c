@@ -70,7 +70,7 @@ static const int ADAPTIVE_MIN_QUEUE = 100;
 static const uint64_t ADAPTIVE_SLOW_WRITE_NS = 500000;
 /* On a Dev Drive with this many logical CPUs, queue after this many writes. */
 static const int ADAPTIVE_DEV_DRIVE_MIN_CPUS = 8;
-static const size_t ADAPTIVE_DEV_DRIVE_PROBE = 500;
+static size_t ADAPTIVE_DEV_DRIVE_PROBE = 500; /* drop!: GIT_TEST_CHECKOUT_DEV_DRIVE_PROBE */
 
 static struct {
 	int enabled, probing, pending, dev_drive;
@@ -137,6 +137,7 @@ void init_parallel_checkout(void)
 		git_env_bool("GIT_TEST_CHECKOUT_DEV_DRIVE",
 			     online_cpus() >= ADAPTIVE_DEV_DRIVE_MIN_CPUS &&
 			     PARALLEL_CHECKOUT_IS_DEV_DRIVE("."));
+	ADAPTIVE_DEV_DRIVE_PROBE = git_env_ulong("GIT_TEST_CHECKOUT_DEV_DRIVE_PROBE", 500);
 }
 
 /* drop! calibration: GIT_CALIB_TIMES=<file> appends the timed writes, in ns */

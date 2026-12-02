@@ -57,13 +57,13 @@ jobs:
         drive-size: 12GB
         drive-format: ReFS
         trusted-dev-drive: true
-    - name: Measure worktree add of nodejs/node
+    - name: Measure nodejs/node checkouts of several sizes
       shell: pwsh
       run: |
         $root = if ('${{ matrix.drive }}' -eq 'devdrive') { $env:DEV_DRIVE } else { $env:GITHUB_WORKSPACE }
-        & "$env:GITHUB_WORKSPACE\ci\benchmark-node-worktree.ps1" `
+        & "$env:GITHUB_WORKSPACE\ci\benchmark-node-sizes.ps1" `
           -Git "$env:GITHUB_WORKSPACE\git.exe" -Root "$root\node-bench" `
-          -Out "$env:GITHUB_WORKSPACE\node-results.csv" -Rounds 6
+          -Out "$env:GITHUB_WORKSPACE\node-results.csv" -Rounds 5
     - uses: actions/upload-artifact@v7
       if: always()
       with:
