@@ -50,6 +50,10 @@ static const int DEFAULT_NUM_WORKERS = 1;
  * timed. Only once most of those writes turn out to be slow are the
  * remaining entries queued for the workers. Where writes are cheap,
  * checkout stays exactly as it is without parallel checkout.
+ *
+ * Even where writes are cheap, the workers pay off for large checkouts,
+ * so the remaining entries are also queued once enough were written,
+ * however fast that was.
  */
 #ifndef PARALLEL_CHECKOUT_ADAPTIVE
 #define PARALLEL_CHECKOUT_ADAPTIVE 0
@@ -61,6 +65,8 @@ static const size_t ADAPTIVE_MIN_PROBE = 50;
 static const int ADAPTIVE_MIN_QUEUE = 100;
 /* Writes taking at least this long count as slow. */
 static const uint64_t ADAPTIVE_SLOW_WRITE_NS = 500000;
+/* Queue the remaining entries after this many writes, slow or not. */
+static const size_t ADAPTIVE_MAX_PROBE = 2000;
 
 static struct {
 	int enabled, probing, pending;
@@ -223,12 +229,14 @@ int enqueue_checkout(struct cache_entry *ce, struct conv_attrs *ca,
 	if (adaptive.probing) {
 		/*
 		 * Let the caller write the entry, until enough writes were
-		 * timed and most of them were slow. Counting slow writes,
+		 * timed and most of them were slow, or until so many were
+		 * written that the checkout is large. Counting slow writes,
 		 * instead of adding up their times, keeps a single stall from
 		 * deciding.
 		 */
-		if (adaptive.timed < ADAPTIVE_MIN_PROBE ||
-		    2 * adaptive.slow <= adaptive.timed) {
+		if ((adaptive.timed < ADAPTIVE_MIN_PROBE ||
+		     2 * adaptive.slow <= adaptive.timed) &&
+		    adaptive.timed < ADAPTIVE_MAX_PROBE) {
 			adaptive.pending = 1;
 			return -1;
 		}
