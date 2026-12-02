@@ -1,0 +1,74 @@
+name: Benchmark adaptive parallel checkout on nodejs/node
+
+on:
+  create:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.ref_type == 'branch' &&
+       startsWith(github.ref, 'refs/heads/benchmark-adaptive-node'))
+    runs-on: windows-2022
+    steps:
+    - uses: actions/checkout@v7
+    - uses: git-for-windows/setup-git-for-windows-sdk@v2
+      with:
+        architecture: x86_64
+    - name: Build Git
+      shell: bash
+      run: make -j4 NO_PERL=1 NO_RUST=1 git.exe </dev/null 2>&1 | tail -n 3
+    - uses: actions/upload-artifact@v7
+      with:
+        name: benchmark-git
+        path: git.exe
+        if-no-files-found: error
+
+  node:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - os: windows-2022
+          drive: workspace
+        - os: windows-2025
+          drive: workspace
+        - os: windows-2025
+          drive: devdrive
+    runs-on: ${{ matrix.os }}
+    steps:
+    - uses: actions/checkout@v7
+    - uses: git-for-windows/setup-git-for-windows-sdk@v2
+      with:
+        architecture: x86_64
+    - uses: actions/download-artifact@v8
+      with:
+        name: benchmark-git
+        path: ${{ github.workspace }}
+    - name: Create a Dev Drive
+      if: matrix.drive == 'devdrive'
+      uses: samypr100/setup-dev-drive@v4
+      with:
+        drive-size: 12GB
+        drive-format: ReFS
+        trusted-dev-drive: true
+    - name: Measure nodejs/node checkouts of several sizes
+      shell: pwsh
+      run: |
+        $root = if ('${{ matrix.drive }}' -eq 'devdrive') { $env:DEV_DRIVE } else { $env:GITHUB_WORKSPACE }
+        & "$env:GITHUB_WORKSPACE\ci\benchmark-node-sizes.ps1" `
+          -Git "$env:GITHUB_WORKSPACE\git.exe" -Root "$root\node-bench" `
+          -Out "$env:GITHUB_WORKSPACE\node-results.csv" -Rounds 5
+    - uses: actions/upload-artifact@v7
+      if: always()
+      with:
+        name: node-results-${{ matrix.os }}-${{ matrix.drive }}
+        path: |
+          node-results.csv
+          node-decisions.txt
+        if-no-files-found: warn

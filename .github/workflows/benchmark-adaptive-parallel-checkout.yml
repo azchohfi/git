@@ -1,0 +1,131 @@
+name: Benchmark adaptive parallel checkout
+
+on:
+  create:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.ref_type == 'branch' &&
+       startsWith(github.ref, 'refs/heads/benchmark-adaptive-parallel-checkout'))
+    runs-on: windows-2022
+    steps:
+    - uses: actions/checkout@v7
+    - uses: git-for-windows/setup-git-for-windows-sdk@v2
+      with:
+        architecture: x86_64
+    - name: Build Git
+      shell: bash
+      run: |
+        set -o pipefail
+        make -j4 NO_PERL=1 NO_RUST=1 git.exe </dev/null 2>&1 |
+          tee benchmark-build.log
+    - uses: actions/upload-artifact@v7
+      with:
+        name: benchmark-git
+        path: git.exe
+        if-no-files-found: error
+
+  benchmark:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - os: windows-2022
+          drive: workspace
+        - os: windows-2025
+          drive: workspace
+        - os: windows-2025
+          drive: devdrive
+    runs-on: ${{ matrix.os }}
+    env:
+      BENCH_MAX_SECONDS: 2400
+      BENCH_SIZES: 50,100,150,200,300,400,500,600,750,1000,1500,2000
+      BENCH_POLICIES: direct-serial,queued-serial,threshold-500,parallel,adaptive
+    steps:
+    - uses: actions/checkout@v7
+    - uses: git-for-windows/setup-git-for-windows-sdk@v2
+      with:
+        architecture: x86_64
+    - uses: actions/download-artifact@v8
+      with:
+        name: benchmark-git
+        path: ${{ github.workspace }}
+    - name: Create a Dev Drive
+      if: matrix.drive == 'devdrive'
+      uses: samypr100/setup-dev-drive@v4
+      with:
+        drive-size: 8GB
+        drive-format: ReFS
+        trusted-dev-drive: true
+    - name: Use the Dev Drive
+      if: matrix.drive == 'devdrive'
+      shell: pwsh
+      run: |
+        "BENCH_DRIVE=$env:DEV_DRIVE" >> $env:GITHUB_ENV
+    - name: Use the workspace drive
+      if: matrix.drive != 'devdrive'
+      shell: pwsh
+      run: |
+        "BENCH_DRIVE=$env:GITHUB_WORKSPACE" >> $env:GITHUB_ENV
+    - name: Record environment
+      shell: pwsh
+      run: |
+        $status = if (Get-Command Get-MpComputerStatus -ErrorAction Ignore) {
+          Get-MpComputerStatus -ErrorAction Continue |
+            Select-Object AMRunningMode,AntivirusEnabled,
+              RealTimeProtectionEnabled
+        } else { 'not available' }
+        $preferences = if (Get-Command Get-MpPreference -ErrorAction Ignore) {
+          Get-MpPreference -ErrorAction Continue |
+            Select-Object ExclusionPath,ExclusionProcess,ExclusionExtension,
+              DisableRealtimeMonitoring
+        } else { 'not available' }
+        [ordered]@{
+          image = $env:ImageOS
+          imageVersion = $env:ImageVersion
+          workspace = $env:GITHUB_WORKSPACE
+          benchDrive = $env:BENCH_DRIVE
+          devDrive = (fsutil devdrv query $env:BENCH_DRIVE.Substring(0, 2) 2>&1 | Out-String)
+          windows = Get-CimInstance Win32_OperatingSystem |
+            Select-Object Caption,Version,BuildNumber
+          processors = @(Get-CimInstance Win32_Processor |
+            Select-Object Name,NumberOfCores,NumberOfLogicalProcessors)
+          processorCount = [Environment]::ProcessorCount
+          processAffinity = '{0:x}' -f
+            (Get-Process -Id $PID).ProcessorAffinity.ToInt64()
+          volumes = @(Get-Volume | Where-Object DriveLetter |
+            Select-Object DriveLetter,FileSystem,DriveType,Size,SizeRemaining)
+          defender = $status
+          defenderExclusions = $preferences
+          nodeVersion = node.exe --version
+          gitVersion = & .\git.exe --version --build-options
+          gitSha256 = (Get-FileHash .\git.exe -Algorithm SHA256).Hash
+        } | ConvertTo-Json -Depth 5 |
+          Tee-Object -FilePath benchmark-environment.json
+    - name: Measure checkouts
+      shell: pwsh
+      run: |
+        $command = 'node.exe "ci\benchmark-parallel-checkout.cjs"'
+        $command += ' "%GITHUB_WORKSPACE%\git.exe"'
+        $command += ' "%BENCH_DRIVE%\benchmark-data" < NUL 2>&1'
+        & $env:ComSpec /c $command |
+          Tee-Object -FilePath benchmark-results.log
+        $rc = $LASTEXITCODE
+        Copy-Item -Recurse "$env:BENCH_DRIVE\benchmark-data\output" output
+        if ($rc -ne 0) { exit $rc }
+    - uses: actions/upload-artifact@v7
+      if: always()
+      with:
+        name: benchmark-results-${{ matrix.os }}-${{ matrix.drive }}
+        path: |
+          benchmark-environment.json
+          benchmark-results.log
+          output
+        if-no-files-found: warn
