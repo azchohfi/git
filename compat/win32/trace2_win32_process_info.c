@@ -158,6 +158,26 @@ static void get_peak_memory_info(void)
 			jw_release(&jw);
 		}
 	}
+	{
+		extern size_t calib_delta_base_cached_peak, calib_unpacked_max, calib_unpacked_nr;
+		trace2_data_intmax("pcmem", NULL, "delta_cache_peak", calib_delta_base_cached_peak);
+		trace2_data_intmax("pcmem", NULL, "unpacked_max", calib_unpacked_max);
+		trace2_data_intmax("pcmem", NULL, "unpacked_nr", calib_unpacked_nr);
+	}
+}
+
+intmax_t calib_private_bytes(void);
+intmax_t calib_private_bytes(void)
+{
+	DECLARE_PROC_ADDR(psapi.dll, BOOL, WINAPI, GetProcessMemoryInfo,
+			  HANDLE, PPROCESS_MEMORY_COUNTERS, DWORD);
+	PROCESS_MEMORY_COUNTERS_EX pmc;
+
+	if (!INIT_PROC_ADDR(GetProcessMemoryInfo) ||
+	    !GetProcessMemoryInfo(GetCurrentProcess(),
+				  (PPROCESS_MEMORY_COUNTERS)&pmc, sizeof(pmc)))
+		return -1;
+	return pmc.PrivateUsage;
 }
 
 void trace2_collect_process_info(enum trace2_process_info_reason reason)

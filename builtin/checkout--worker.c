@@ -10,6 +10,14 @@
 #include "parse-options.h"
 #include "pkt-line.h"
 #include "read-cache-ll.h"
+#include "trace2.h"
+
+#ifdef GIT_WINDOWS_NATIVE
+intmax_t calib_private_bytes(void);
+#define CALIB(key) trace2_data_intmax("pcmem", NULL, key, calib_private_bytes())
+#else
+#define CALIB(key) do { } while (0)
+#endif
 
 static void packet_to_pc_item(const char *buffer, int len,
 			      struct parallel_checkout_item *pc_item)
@@ -99,6 +107,8 @@ static void worker_loop(struct checkout *state)
 		ALLOC_GROW(items, nr + 1, alloc);
 		packet_to_pc_item(packet_buffer, len, &items[nr++]);
 	}
+	CALIB("private_after_receive");
+	trace2_data_intmax("pcmem", NULL, "items", nr);
 
 	for (i = 0; i < nr; i++) {
 		struct parallel_checkout_item *pc_item = &items[i];
@@ -108,6 +118,7 @@ static void worker_loop(struct checkout *state)
 	}
 
 	packet_flush(1);
+	CALIB("private_after_write");
 
 	free(items);
 }
@@ -139,6 +150,7 @@ int cmd_checkout__worker(int argc,
 	if (argc > 0)
 		usage_with_options(checkout_worker_usage, checkout_worker_options);
 
+	CALIB("private_after_config");
 	if (state.base_dir)
 		state.base_dir_len = strlen(state.base_dir);
 

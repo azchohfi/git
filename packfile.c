@@ -1147,6 +1147,7 @@ unwind:
 
 static struct hashmap delta_base_cache;
 static size_t delta_base_cached;
+size_t calib_delta_base_cached_peak, calib_unpacked_max, calib_unpacked_nr;
 
 static LIST_HEAD(delta_base_cache_lru);
 
@@ -1303,6 +1304,8 @@ static void add_delta_base_cache(struct packed_git *p, off_t base_offset,
 		hashmap_init(&delta_base_cache, delta_base_cache_hash_cmp, NULL, 0);
 	hashmap_entry_init(&ent->ent, pack_entry_hash(p, base_offset));
 	hashmap_add(&delta_base_cache, &ent->ent);
+	if (delta_base_cached > calib_delta_base_cached_peak)
+		calib_delta_base_cached_peak = delta_base_cached;
 }
 
 int packed_object_info_with_index_pos(struct odb_source_packed *source,
@@ -1709,6 +1712,9 @@ void *unpack_entry(struct repository *r, struct packed_git *p, off_t obj_offset,
 		*final_type = type;
 	if (final_size)
 		*final_size = size;
+	calib_unpacked_nr++;
+	if (size > calib_unpacked_max)
+		calib_unpacked_max = size;
 
 out:
 	unuse_pack(&w_curs);
