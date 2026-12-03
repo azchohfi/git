@@ -11,6 +11,7 @@
 #include "pkt-line.h"
 #include "progress.h"
 #include "read-cache-ll.h"
+#include "repository.h"
 #include "run-command.h"
 #include "sigchain.h"
 #include "odb/streaming.h"
@@ -469,8 +470,17 @@ static struct pc_worker *setup_workers(struct checkout *state, int num_workers)
 	struct pc_worker *workers;
 	int i, workers_with_one_extra_item;
 	size_t base_batch_size, batch_beginning = 0;
+	size_t delta_base_cache_limit;
 
 	ALLOC_ARRAY(workers, num_workers);
+
+	/*
+	 * Each worker has its own delta base cache. Split the budget among
+	 * them, so that together they use no more than a sequential checkout.
+	 */
+	prepare_repo_settings(the_repository);
+	delta_base_cache_limit =
+		the_repository->settings.delta_base_cache_limit / num_workers;
 
 	for (i = 0; i < num_workers; i++) {
 		struct child_process *cp = &workers[i].cp;
@@ -481,6 +491,8 @@ static struct pc_worker *setup_workers(struct checkout *state, int num_workers)
 		cp->out = -1;
 		cp->clean_on_exit = 1;
 		strvec_push(&cp->args, "checkout--worker");
+		strvec_pushf(&cp->args, "--delta-base-cache-limit=%"PRIuMAX,
+			     (uintmax_t)delta_base_cache_limit);
 		if (state->base_dir_len)
 			strvec_pushf(&cp->args, "--prefix=%s", state->base_dir);
 		if (start_command(cp))

@@ -356,4 +356,17 @@ test_expect_success MINGW 'checkout caps workers at the poll limit' '
 	verify_checkout many-workers
 '
 
+test_expect_success 'workers split the delta base cache limit' '
+	test_when_finished "rm -rf split-cache split-cache-clone trace-split-cache" &&
+	git init split-cache &&
+	test_commit -C split-cache A &&
+	test_commit -C split-cache B &&
+	set_checkout_config 2 0 &&
+	GIT_TRACE2="$(pwd)/trace-split-cache" \
+		git -c core.deltaBaseCacheLimit=10m clone -q split-cache split-cache-clone &&
+	grep "child_start.* checkout--worker --delta-base-cache-limit=5242880" \
+		trace-split-cache >workers &&
+	test_line_count = 2 workers
+'
+
 test_done
