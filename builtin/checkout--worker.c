@@ -10,6 +10,7 @@
 #include "parse-options.h"
 #include "pkt-line.h"
 #include "read-cache-ll.h"
+#include "repository.h"
 
 static void packet_to_pc_item(const char *buffer, int len,
 			      struct parallel_checkout_item *pc_item)
@@ -123,9 +124,12 @@ int cmd_checkout__worker(int argc,
 			 struct repository *repo UNUSED)
 {
 	struct checkout state = CHECKOUT_INIT;
+	size_t delta_base_cache_limit = SIZE_MAX;
 	struct option checkout_worker_options[] = {
 		OPT_STRING(0, "prefix", &state.base_dir, N_("string"),
 			N_("when creating files, prepend <string>")),
+		OPT_UNSIGNED(0, "delta-base-cache-limit", &delta_base_cache_limit,
+			     N_("override core.deltaBaseCacheLimit")),
 		OPT_END()
 	};
 
@@ -138,6 +142,11 @@ int cmd_checkout__worker(int argc,
 			     checkout_worker_usage, 0);
 	if (argc > 0)
 		usage_with_options(checkout_worker_usage, checkout_worker_options);
+
+	if (delta_base_cache_limit != SIZE_MAX) {
+		prepare_repo_settings(the_repository);
+		the_repository->settings.delta_base_cache_limit = delta_base_cache_limit;
+	}
 
 	if (state.base_dir)
 		state.base_dir_len = strlen(state.base_dir);
