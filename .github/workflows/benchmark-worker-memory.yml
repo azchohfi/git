@@ -1,0 +1,116 @@
+name: Benchmark parallel checkout worker memory
+
+on:
+  create:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.ref_type == 'branch' &&
+       startsWith(github.ref, 'refs/heads/benchmark-worker-memory'))
+    strategy:
+      matrix:
+        include:
+        - name: main
+          rev: HEAD~2
+        - name: split
+          rev: HEAD
+    runs-on: windows-2022
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        fetch-depth: 3
+    - run: git checkout --detach ${{ matrix.rev }} && git log --oneline -1
+      shell: bash
+    - uses: git-for-windows/setup-git-for-windows-sdk@v2
+      with:
+        architecture: x86_64
+    - name: Build Git
+      shell: bash
+      run: make -j4 NO_PERL=1 NO_RUST=1 git.exe </dev/null 2>&1 | tail -n 3
+    - uses: actions/upload-artifact@v7
+      with:
+        name: git-windows-${{ matrix.name }}
+        path: git.exe
+        if-no-files-found: error
+
+  windows:
+    needs: build-windows
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+        repo: ${{ fromJSON(contains(github.ref, 'node-only') && '["node"]' || '["node", "sdk", "gltf"]') }}
+    runs-on: ${{ matrix.os }}
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/download-artifact@v8
+      with:
+        name: git-windows-main
+        path: ${{ runner.temp }}/git-main
+    - uses: actions/download-artifact@v8
+      with:
+        name: git-windows-split
+        path: ${{ runner.temp }}/git-split
+    - name: Fetch the test repository
+      shell: bash
+      run: sh ci/benchmark-worker-memory-fetch.sh "${{ matrix.repo }}" "$RUNNER_TEMP/repo.git"
+    - uses: git-for-windows/setup-git-for-windows-sdk@v2
+      with:
+        architecture: x86_64
+    - name: Measure
+      shell: pwsh
+      run: |
+        python ci/benchmark-worker-memory.py --repo "$env:RUNNER_TEMP\repo.git" --ref bench `
+          --git main="$env:RUNNER_TEMP\git-main" --git split="$env:RUNNER_TEMP\git-split" `
+          --config "dbc0=core.deltaBaseCacheLimit=0" --config "dbc192=core.deltaBaseCacheLimit=192m" --skip dbc0:1 --skip dbc192:1 --workers 1,4,8 `
+          --rounds ${{ matrix.repo == 'node' && 7 || 5 }} --wt-root "$env:GITHUB_WORKSPACE\..\wm" `
+          --label "${{ matrix.os }}-${{ matrix.repo }}" --out results.jsonl
+    - uses: actions/upload-artifact@v7
+      if: always()
+      with:
+        name: results-${{ matrix.os }}-${{ matrix.repo }}
+        path: results.jsonl
+
+  linux:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.ref_type == 'branch' &&
+       startsWith(github.ref, 'refs/heads/benchmark-worker-memory'))
+    strategy:
+      fail-fast: false
+      matrix:
+        repo: ${{ fromJSON(contains(github.ref, 'node-only') && '["node"]' || '["node", "sdk", "gltf"]') }}
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        fetch-depth: 3
+    - name: Build both
+      run: |
+        sudo apt-get -q update >/dev/null && sudo apt-get -q install -y libcurl4-openssl-dev libexpat1-dev gettext zlib1g-dev >/dev/null
+        for b in main:HEAD~2 split:HEAD; do
+          n=${b%%:*}; git worktree add -q --detach "$RUNNER_TEMP/src-$n" ${b#*:}
+          make -C "$RUNNER_TEMP/src-$n" -j4 NO_PERL=1 NO_RUST=1 NO_TCLTK=1 NO_GETTEXT=1 NO_PYTHON=1 git >/dev/null 2>&1
+          mkdir -p "$RUNNER_TEMP/git-$n" && cp "$RUNNER_TEMP/src-$n/git" "$RUNNER_TEMP/git-$n/"
+          git -C "$RUNNER_TEMP/src-$n" log --oneline -1
+        done
+    - name: Fetch the test repository
+      run: sh ci/benchmark-worker-memory-fetch.sh "${{ matrix.repo }}" "$RUNNER_TEMP/repo.git"
+    - name: Measure
+      run: |
+        python3 ci/benchmark-worker-memory.py --repo "$RUNNER_TEMP/repo.git" --ref bench \
+          --git main="$RUNNER_TEMP/git-main" --git split="$RUNNER_TEMP/git-split" \
+          --config "dbc0=core.deltaBaseCacheLimit=0" --config "dbc192=core.deltaBaseCacheLimit=192m" --skip dbc0:1 --skip dbc192:1 --workers 1,4,8 \
+          --rounds ${{ matrix.repo == 'node' && 7 || 5 }} --wt-root "$RUNNER_TEMP/wm" \
+          --label "ubuntu-24.04-${{ matrix.repo }}" --out results.jsonl
+    - uses: actions/upload-artifact@v7
+      if: always()
+      with:
+        name: results-ubuntu-24.04-${{ matrix.repo }}
+        path: results.jsonl
