@@ -907,29 +907,57 @@ static void push_stack(struct attr_stack **attr_stack_p,
 	}
 }
 
+/*
+ * The files bootstrap_attr_stack() reads for every new attr_check. Filled
+ * in on demand, or all at once by git_attr_prepare_threads(), after which
+ * threads only read them (and do not call getenv(), which is not
+ * thread-safe everywhere).
+ */
+static struct attr_files {
+	int prepared;
+	const char *system;	/* NULL if disabled */
+	const char *global;	/* NULL if there is none */
+	const char *info;	/* NULL outside a repository */
+} attr_files;
+
+static void get_attr_files(struct attr_files *files)
+{
+	if (attr_files.prepared) {
+		*files = attr_files;
+		return;
+	}
+	files->system = git_attr_system_is_enabled() ? git_attr_system_file() : NULL;
+	files->global = git_attr_global_file();
+	files->info = startup_info->have_repository ?
+		git_path_info_attributes() : NULL;
+}
+
 static void bootstrap_attr_stack(struct index_state *istate,
 				 const struct object_id *tree_oid,
 				 struct attr_stack **stack)
 {
 	struct attr_stack *e;
 	unsigned flags = READ_ATTR_MACRO_OK;
+	struct attr_files files;
 
 	if (*stack)
 		return;
+
+	get_attr_files(&files);
 
 	/* builtin frame */
 	e = read_attr_from_array(builtin_attr);
 	push_stack(stack, e, NULL, 0);
 
 	/* system-wide frame */
-	if (git_attr_system_is_enabled()) {
-		e = read_attr_from_file(git_attr_system_file(), flags);
+	if (files.system) {
+		e = read_attr_from_file(files.system, flags);
 		push_stack(stack, e, NULL, 0);
 	}
 
 	/* home directory */
-	if (git_attr_global_file()) {
-		e = read_attr_from_file(git_attr_global_file(), flags);
+	if (files.global) {
+		e = read_attr_from_file(files.global, flags);
 		push_stack(stack, e, NULL, 0);
 	}
 
@@ -938,8 +966,8 @@ static void bootstrap_attr_stack(struct index_state *istate,
 	push_stack(stack, e, xstrdup(""), 0);
 
 	/* info frame */
-	if (startup_info->have_repository)
-		e = read_attr_from_file(git_path_info_attributes(), flags);
+	if (files.info)
+		e = read_attr_from_file(files.info, flags);
 	else
 		e = NULL;
 	if (!e)
@@ -1309,17 +1337,38 @@ static const char *builtin_object_mode_attr(struct index_state *istate, const ch
 }
 
 
+static const struct git_attr *object_mode_attr;
+
 static const char *compute_builtin_attr(struct index_state *istate,
 					  const char *path,
 					  const struct git_attr *attr) {
-	static const struct git_attr *object_mode_attr;
-
 	if (!object_mode_attr)
 		object_mode_attr = git_attr("builtin_objectmode");
 
 	if (attr == object_mode_attr)
 		return builtin_object_mode_attr(istate, path);
 	return ATTR__UNSET;
+}
+
+void git_attr_prepare_threads(void)
+{
+	static const unsigned int modes[] = {
+		0040000, 0100644, 0100755, 0120000, 0160000
+	};
+	int i;
+
+	/*
+	 * Do the lazy initializations that git_check_attr() would otherwise
+	 * do on first use, so that threads using their own attr_check only
+	 * read shared state.
+	 */
+	default_attr_source();
+	get_attr_files(&attr_files);
+	attr_files.prepared = 1;
+	if (!object_mode_attr)
+		object_mode_attr = git_attr("builtin_objectmode");
+	for (i = 0; i < ARRAY_SIZE(modes); i++)
+		interned_mode_string(modes[i]);
 }
 
 void git_check_attr(struct index_state *istate,
