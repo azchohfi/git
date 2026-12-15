@@ -679,6 +679,7 @@ struct pc_threads {
 	struct checkout *state;
 	pthread_mutex_t mutex;
 	size_t chunk;
+	int by_dir;
 	size_t next;
 	size_t done;
 };
@@ -694,9 +695,31 @@ static void *pc_thread_main(void *data)
 
 		pthread_mutex_lock(&t->mutex);
 		start = t->next;
-		t->next = start + t->chunk < parallel_checkout.nr ?
-			  start + t->chunk : parallel_checkout.nr;
-		end = t->next;
+		if (t->by_dir) {
+			/*
+			 * Hand out whole directories: creating files in one
+			 * directory from several threads at once is slower
+			 * than creating them one after another (NTFS).
+			 */
+			const char *name = parallel_checkout.items[start < parallel_checkout.nr ? start : 0].ce->name;
+			const char *slash = strrchr(name, '/');
+			size_t dirlen = slash ? slash - name + 1 : 0;
+
+			end = start;
+			while (end < parallel_checkout.nr) {
+				const char *n2 = parallel_checkout.items[end].ce->name;
+				const char *s2 = strrchr(n2, '/');
+				size_t l2 = s2 ? s2 - n2 + 1 : 0;
+				if (l2 != dirlen || strncmp(n2, name, dirlen))
+					break;
+				end++;
+			}
+			t->next = end;
+		} else {
+			t->next = start + t->chunk < parallel_checkout.nr ?
+				  start + t->chunk : parallel_checkout.nr;
+			end = t->next;
+		}
 		pthread_mutex_unlock(&t->mutex);
 
 		if (start >= end)
@@ -729,6 +752,8 @@ static void write_items_in_threads(struct checkout *state, int num_threads)
 	t.chunk = git_env_ulong("GIT_TEST_CHECKOUT_THREAD_CHUNK", PC_THREAD_CHUNK);
 	if (!t.chunk) /* one contiguous block per thread, like the worker processes */
 		t.chunk = DIV_ROUND_UP(parallel_checkout.nr, num_threads);
+
+	t.by_dir = git_env_bool("GIT_TEST_CHECKOUT_THREAD_BYDIR", 0);
 
 	ALLOC_ARRAY(threads, num_threads);
 	pthread_mutex_init(&t.mutex, NULL);
