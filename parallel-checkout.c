@@ -705,6 +705,7 @@ static void write_items_sequentially(struct checkout *state)
 struct pc_threads {
 	struct checkout *state;
 	pthread_mutex_t mutex;
+	size_t chunk;
 	size_t next;
 	size_t done;
 };
@@ -720,8 +721,8 @@ static void *pc_thread_main(void *data)
 
 		pthread_mutex_lock(&t->mutex);
 		start = t->next;
-		t->next = start + PC_THREAD_CHUNK < parallel_checkout.nr ?
-			  start + PC_THREAD_CHUNK : parallel_checkout.nr;
+		t->next = start + t->chunk < parallel_checkout.nr ?
+			  start + t->chunk : parallel_checkout.nr;
 		end = t->next;
 		pthread_mutex_unlock(&t->mutex);
 
@@ -751,6 +752,10 @@ static void write_items_in_threads(struct checkout *state, int num_threads)
 	pthread_t *threads;
 	size_t shown = 0;
 	int i;
+
+	t.chunk = git_env_ulong("GIT_TEST_CHECKOUT_THREAD_CHUNK", PC_THREAD_CHUNK);
+	if (!t.chunk) /* one contiguous block per thread, like the worker processes */
+		t.chunk = DIV_ROUND_UP(parallel_checkout.nr, num_threads);
 
 	ALLOC_ARRAY(threads, num_threads);
 	pthread_mutex_init(&t.mutex, NULL);
