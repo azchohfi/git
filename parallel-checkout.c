@@ -7,6 +7,7 @@
 #include "gettext.h"
 #include "hash.h"
 #include "hex.h"
+#include "odb.h"
 #include "parallel-checkout.h"
 #include "pkt-line.h"
 #include "progress.h"
@@ -335,6 +336,12 @@ static int close_and_clear(int *fd)
 void write_pc_item(struct parallel_checkout_item *pc_item,
 		   struct checkout *state)
 {
+	write_pc_item_cached(pc_item, state, NULL);
+}
+
+void write_pc_item_cached(struct parallel_checkout_item *pc_item,
+			  struct checkout *state, struct cache_def *cache)
+{
 	unsigned int mode = (pc_item->ce->ce_mode & 0100) ? 0777 : 0666;
 	int fd = -1, fstat_done = 0;
 	struct strbuf path = STRBUF_INIT;
@@ -351,8 +358,12 @@ void write_pc_item(struct parallel_checkout_item *pc_item,
 	 * a symlink (checked out after we enqueued this entry for parallel
 	 * checkout). Thus, we must check the leading dirs again.
 	 */
-	if (dir_sep && !has_dirs_only_path(path.buf, dir_sep - path.buf,
-					   state->base_dir_len)) {
+	if (dir_sep &&
+	    !(cache ? threaded_has_dirs_only_path(cache, path.buf,
+						  dir_sep - path.buf,
+						  state->base_dir_len) :
+		      has_dirs_only_path(path.buf, dir_sep - path.buf,
+					 state->base_dir_len))) {
 		pc_item->status = PC_ITEM_COLLIDED;
 		trace2_data_string("pcheckout", NULL, "collision/dirname", path.buf);
 		goto out;
@@ -656,6 +667,82 @@ static void write_items_sequentially(struct checkout *state)
 	}
 }
 
+/*
+ * Threaded variant (prototype): the threads share the object store
+ * (serialized by obj_read_lock(), except for zlib inflation), take items
+ * from a shared queue in small contiguous chunks, and store each item's
+ * status and stat data directly, so handle_results() works unchanged.
+ */
+#define PC_THREAD_CHUNK 32
+
+struct pc_threads {
+	struct checkout *state;
+	pthread_mutex_t mutex;
+	size_t next;
+	size_t done;
+};
+
+static void *pc_thread_main(void *data)
+{
+	struct pc_threads *t = data;
+	struct cache_def cache = CACHE_DEF_INIT;
+
+	trace2_thread_start("pc_writer");
+	for (;;) {
+		size_t start, end, i, done = 0;
+
+		pthread_mutex_lock(&t->mutex);
+		start = t->next;
+		t->next = start + PC_THREAD_CHUNK < parallel_checkout.nr ?
+			  start + PC_THREAD_CHUNK : parallel_checkout.nr;
+		end = t->next;
+		pthread_mutex_unlock(&t->mutex);
+
+		if (start >= end)
+			break;
+
+		for (i = start; i < end; i++) {
+			struct parallel_checkout_item *pc_item =
+				&parallel_checkout.items[i];
+			write_pc_item_cached(pc_item, t->state, &cache);
+			if (pc_item->status != PC_ITEM_COLLIDED)
+				done++;
+		}
+
+		pthread_mutex_lock(&t->mutex);
+		t->done += done;
+		pthread_mutex_unlock(&t->mutex);
+	}
+	cache_def_clear(&cache);
+	trace2_thread_exit();
+	return NULL;
+}
+
+static void write_items_in_threads(struct checkout *state, int num_threads)
+{
+	struct pc_threads t = { .state = state };
+	pthread_t *threads;
+	size_t shown = 0;
+	int i;
+
+	ALLOC_ARRAY(threads, num_threads);
+	pthread_mutex_init(&t.mutex, NULL);
+	enable_obj_read_lock();
+
+	for (i = 0; i < num_threads; i++)
+		if (pthread_create(&threads[i], NULL, pc_thread_main, &t))
+			die(_("unable to create checkout thread"));
+	for (i = 0; i < num_threads; i++)
+		pthread_join(threads[i], NULL);
+
+	disable_obj_read_lock();
+	pthread_mutex_destroy(&t.mutex);
+	free(threads);
+
+	for (; shown < t.done; shown++)
+		advance_progress_meter();
+}
+
 int run_parallel_checkout(struct checkout *state, int num_workers, int threshold,
 			  struct progress *progress, unsigned int *progress_cnt)
 {
@@ -680,6 +767,8 @@ int run_parallel_checkout(struct checkout *state, int num_workers, int threshold
 
 	if (num_workers <= 1 || parallel_checkout.nr < threshold) {
 		write_items_sequentially(state);
+	} else if (git_env_bool("GIT_TEST_CHECKOUT_THREADS", 0)) {
+		write_items_in_threads(state, num_workers);
 	} else {
 		struct pc_worker *workers = setup_workers(state, num_workers);
 		gather_results_from_workers(workers, num_workers);
