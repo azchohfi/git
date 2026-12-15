@@ -209,6 +209,23 @@ void attr_check_free(struct attr_check *check);
  */
 const char *git_attr_name(const struct git_attr *);
 
+/*
+ * git_check_attr() may be called from several threads at once if:
+ *
+ *  - git_attr_prepare_threads() was called before starting the threads,
+ *    and nothing changes the attribute sources afterwards (no
+ *    git_attr_set_direction(), set_git_attr_source() or new
+ *    configuration);
+ *  - each thread uses its own "struct attr_check";
+ *  - the index is fully expanded (not sparse) and not modified while the
+ *    threads run, since lookups in a sparse index may expand it;
+ *  - enable_obj_read_lock() is in effect if attributes are read from the
+ *    index or a tree, which reads objects.
+ *
+ * Lookups still serialize briefly on the global attribute dictionary.
+ */
+void git_attr_prepare_threads(void);
+
 void git_check_attr(struct index_state *istate,
 		    const char *path,
 		    struct attr_check *check);
