@@ -495,6 +495,8 @@ static void mark_colliding_entries(const struct checkout *state,
 	}
 }
 
+uint64_t calib_ns_check_path, calib_ns_mkdirs, calib_ns_attrs, calib_ns_seqwrite, calib_nr_entries;
+
 int checkout_entry_ca(struct cache_entry *ce, struct conv_attrs *ca,
 		      const struct checkout *state, char *topath,
 		      int *nr_checkouts)
@@ -502,6 +504,8 @@ int checkout_entry_ca(struct cache_entry *ce, struct conv_attrs *ca,
 	static struct strbuf path = STRBUF_INIT;
 	struct stat st;
 	struct conv_attrs ca_buf;
+	uint64_t t0;
+	int cp, ret;
 
 	if (ce->ce_flags & CE_WT_REMOVE) {
 		if (topath)
@@ -526,7 +530,11 @@ int checkout_entry_ca(struct cache_entry *ce, struct conv_attrs *ca,
 	strbuf_add(&path, state->base_dir, state->base_dir_len);
 	strbuf_add(&path, ce->name, ce_namelen(ce));
 
-	if (!check_path(path.buf, path.len, &st, state->base_dir_len)) {
+	calib_nr_entries++;
+	t0 = getnanotime();
+	cp = check_path(path.buf, path.len, &st, state->base_dir_len);
+	calib_ns_check_path += getnanotime() - t0;
+	if (!cp) {
 		const struct submodule *sub;
 		unsigned changed = ie_match_stat(state->istate, ce, &st,
 						 CE_MATCH_IGNORE_VALID | CE_MATCH_IGNORE_SKIP_WORKTREE);
@@ -595,17 +603,24 @@ int checkout_entry_ca(struct cache_entry *ce, struct conv_attrs *ca,
 	} else if (state->not_new)
 		return 0;
 
+	t0 = getnanotime();
 	create_directories(path.buf, path.len, state);
+	calib_ns_mkdirs += getnanotime() - t0;
 
 	if (S_ISREG(ce->ce_mode) && !ca) {
+		t0 = getnanotime();
 		convert_attrs(state->istate, &ca_buf, ce->name);
+		calib_ns_attrs += getnanotime() - t0;
 		ca = &ca_buf;
 	}
 
 	if (!enqueue_checkout(ce, ca, nr_checkouts))
 		return 0;
 
-	return write_entry(ce, path.buf, ca, state, 0, nr_checkouts);
+	t0 = getnanotime();
+	ret = write_entry(ce, path.buf, ca, state, 0, nr_checkouts);
+	calib_ns_seqwrite += getnanotime() - t0;
+	return ret;
 }
 
 void unlink_entry(const struct cache_entry *ce, const char *super_prefix)

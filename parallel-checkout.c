@@ -751,6 +751,14 @@ int run_parallel_checkout(struct checkout *state, int num_workers, int threshold
 	if (parallel_checkout.status != PC_ACCEPTING_ENTRIES)
 		BUG("cannot run parallel checkout: uninitialized or already running");
 
+	{
+		extern uint64_t calib_ns_check_path, calib_ns_mkdirs, calib_ns_attrs, calib_ns_seqwrite, calib_nr_entries;
+		trace2_data_intmax("pccalib", NULL, "entries", calib_nr_entries);
+		trace2_data_intmax("pccalib", NULL, "ms_check_path", calib_ns_check_path / 1000000);
+		trace2_data_intmax("pccalib", NULL, "ms_mkdirs", calib_ns_mkdirs / 1000000);
+		trace2_data_intmax("pccalib", NULL, "ms_attrs", calib_ns_attrs / 1000000);
+		trace2_data_intmax("pccalib", NULL, "ms_seqwrite", calib_ns_seqwrite / 1000000);
+	}
 	parallel_checkout.status = PC_RUNNING;
 	parallel_checkout.progress = progress;
 	parallel_checkout.progress_cnt = progress_cnt;
