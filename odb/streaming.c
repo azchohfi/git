@@ -184,9 +184,13 @@ static int istream_source(struct odb_stream **out,
 {
 	struct odb_source *source;
 
+	obj_read_lock();
 	for (source = odb->sources; source; source = source->next)
-		if (!odb_source_read_object_stream(out, source, oid))
+		if (!odb_source_read_object_stream(out, source, oid)) {
+			obj_read_unlock();
 			return 0;
+		}
+	obj_read_unlock();
 
 	return open_istream_incore(out, odb, oid);
 }

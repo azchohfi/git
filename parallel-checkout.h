@@ -109,5 +109,8 @@ struct pc_item_result {
 
 void write_pc_item(struct parallel_checkout_item *pc_item,
 		   struct checkout *state);
+struct cache_def;
+void write_pc_item_cached(struct parallel_checkout_item *pc_item,
+			  struct checkout *state, struct cache_def *cache);
 
 #endif /* PARALLEL_CHECKOUT_H */
