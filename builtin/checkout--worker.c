@@ -150,5 +150,9 @@ int cmd_checkout__worker(int argc,
 	state.refresh_cache = 1;
 
 	worker_loop(&state);
+	{
+		void calib_emit_writer_times(void);
+		calib_emit_writer_times();
+	}
 	return 0;
 }

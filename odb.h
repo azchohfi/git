@@ -522,10 +522,23 @@ void disable_obj_read_lock(void);
 extern int obj_read_use_lock;
 extern pthread_mutex_t obj_read_mutex;
 
+extern uint64_t calib_ns_lockwait, calib_nr_lockwait;
+uint64_t getnanotime(void);
+
 static inline void obj_read_lock(void)
 {
-	if(obj_read_use_lock)
-		pthread_mutex_lock(&obj_read_mutex);
+	if(obj_read_use_lock) {
+#ifdef GIT_WINDOWS_NATIVE
+		if (!TryEnterCriticalSection(&obj_read_mutex)) {
+#else
+		if (pthread_mutex_trylock(&obj_read_mutex)) {
+#endif
+			uint64_t t0 = getnanotime();
+			pthread_mutex_lock(&obj_read_mutex);
+			__atomic_add_fetch(&calib_ns_lockwait, getnanotime() - t0, __ATOMIC_RELAXED);
+			__atomic_add_fetch(&calib_nr_lockwait, 1, __ATOMIC_RELAXED);
+		}
+	}
 }
 
 static inline void obj_read_unlock(void)

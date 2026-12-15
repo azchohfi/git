@@ -19,6 +19,20 @@
 #include "thread-utils.h"
 #include "trace2.h"
 
+uint64_t calib_ns_open, calib_ns_tofd, calib_ns_write, calib_ns_close, calib_ns_lockwait, calib_nr_lockwait;
+#define CALIB_ADD(var, t0) __atomic_add_fetch(&(var), getnanotime() - (t0), __ATOMIC_RELAXED)
+
+void calib_emit_writer_times(void);
+void calib_emit_writer_times(void)
+{
+	trace2_data_intmax("pccalib", NULL, "w_ms_open", calib_ns_open / 1000000);
+	trace2_data_intmax("pccalib", NULL, "w_ms_read_convert", (calib_ns_tofd - calib_ns_write) / 1000000);
+	trace2_data_intmax("pccalib", NULL, "w_ms_write", calib_ns_write / 1000000);
+	trace2_data_intmax("pccalib", NULL, "w_ms_fstat_close", calib_ns_close / 1000000);
+	trace2_data_intmax("pccalib", NULL, "w_ms_lockwait", calib_ns_lockwait / 1000000);
+	trace2_data_intmax("pccalib", NULL, "w_nr_lockwait", calib_nr_lockwait);
+}
+
 struct pc_worker {
 	struct child_process cp;
 	size_t next_item_to_complete, nr_items_to_complete;
@@ -313,7 +327,11 @@ static int write_pc_item_to_fd(struct parallel_checkout_item *pc_item, int fd,
 		size = newsize;
 	}
 
-	wrote = write_in_full(fd, blob, size);
+	{
+		uint64_t t0 = getnanotime();
+		wrote = write_in_full(fd, blob, size);
+		CALIB_ADD(calib_ns_write, t0);
+	}
 	free(blob);
 	if (wrote < 0)
 		return error("unable to write file '%s'", path);
@@ -343,7 +361,8 @@ void write_pc_item_cached(struct parallel_checkout_item *pc_item,
 			  struct checkout *state, struct cache_def *cache)
 {
 	unsigned int mode = (pc_item->ce->ce_mode & 0100) ? 0777 : 0666;
-	int fd = -1, fstat_done = 0;
+	int fd = -1, fstat_done = 0, ret_tofd, lstat_ret;
+	uint64_t t0;
 	struct strbuf path = STRBUF_INIT;
 	const char *dir_sep;
 
@@ -369,7 +388,9 @@ void write_pc_item_cached(struct parallel_checkout_item *pc_item,
 		goto out;
 	}
 
+	t0 = getnanotime();
 	fd = open(path.buf, O_WRONLY | O_CREAT | O_EXCL, mode);
+	CALIB_ADD(calib_ns_open, t0);
 
 	if (fd < 0) {
 		if (errno == EEXIST || errno == EISDIR) {
@@ -390,7 +411,10 @@ void write_pc_item_cached(struct parallel_checkout_item *pc_item,
 		goto out;
 	}
 
-	if (write_pc_item_to_fd(pc_item, fd, path.buf)) {
+	t0 = getnanotime();
+	ret_tofd = write_pc_item_to_fd(pc_item, fd, path.buf);
+	CALIB_ADD(calib_ns_tofd, t0);
+	if (ret_tofd) {
 		/* Error was already reported. */
 		pc_item->status = PC_ITEM_FAILED;
 		close_and_clear(&fd);
@@ -398,6 +422,7 @@ void write_pc_item_cached(struct parallel_checkout_item *pc_item,
 		goto out;
 	}
 
+	t0 = getnanotime();
 	fstat_done = fstat_checkout_output(fd, state, &pc_item->st);
 
 	if (close_and_clear(&fd)) {
@@ -413,7 +438,9 @@ void write_pc_item_cached(struct parallel_checkout_item *pc_item,
 	 */
 	flush_fscache();
 
-	if (state->refresh_cache && !fstat_done && lstat(path.buf, &pc_item->st) < 0) {
+	lstat_ret = state->refresh_cache && !fstat_done ? lstat(path.buf, &pc_item->st) : 0;
+	CALIB_ADD(calib_ns_close, t0);
+	if (lstat_ret < 0) {
 		error_errno("unable to stat just-written file '%s'",  path.buf);
 		pc_item->status = PC_ITEM_FAILED;
 		goto out;
@@ -736,6 +763,7 @@ static void write_items_in_threads(struct checkout *state, int num_threads)
 		pthread_join(threads[i], NULL);
 
 	disable_obj_read_lock();
+	calib_emit_writer_times();
 	pthread_mutex_destroy(&t.mutex);
 	free(threads);
 
