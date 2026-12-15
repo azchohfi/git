@@ -32,7 +32,12 @@ test_checkout_workers () {
 	) &&
 
 	local workers="$(grep "child_start\[..*\] git checkout--worker" "$trace_file" | wc -l)" &&
-	test $workers -eq $expected_workers &&
+	if test -n "$GIT_TEST_CHECKOUT_THREADS"
+	then
+		: threads start no worker processes
+	else
+		test $workers -eq $expected_workers
+	fi &&
 	rm "$trace_file"
 } 8>&2 2>&4
 
