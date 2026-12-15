@@ -35,6 +35,7 @@ test_expect_success CASE_INSENSITIVE_FS 'setup' '
 
 test_workers_in_event_trace ()
 {
+	test -n "$GIT_TEST_CHECKOUT_THREADS" ||
 	test $1 -eq $(grep ".event.:.child_start..*checkout--worker" $2 | wc -l)
 }
 
