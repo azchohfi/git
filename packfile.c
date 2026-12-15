@@ -2145,8 +2145,14 @@ static ssize_t read_istream_pack_non_delta(struct odb_stream *_st, char *buf,
 		struct pack_window *window = NULL;
 		unsigned char *mapped;
 
+		/*
+		 * Only the window handling needs the object read lock. The
+		 * window stays mapped while in use, so inflate without it.
+		 */
+		obj_read_lock();
 		mapped = use_pack(st->pack, &window,
 				  st->pos, &st->z.avail_in);
+		obj_read_unlock();
 
 		st->z.next_out = (unsigned char *)buf + total_read;
 		st->z.avail_out = sz - total_read;
@@ -2155,7 +2161,9 @@ static ssize_t read_istream_pack_non_delta(struct odb_stream *_st, char *buf,
 
 		st->pos += st->z.next_in - mapped;
 		total_read = st->z.next_out - (unsigned char *)buf;
+		obj_read_lock();
 		unuse_pack(&window);
+		obj_read_unlock();
 
 		if (status == Z_STREAM_END) {
 			git_inflate_end(&st->z);

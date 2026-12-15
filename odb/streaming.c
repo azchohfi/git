@@ -182,7 +182,16 @@ static int istream_source(struct odb_stream **out,
 			  struct object_database *odb,
 			  const struct object_id *oid)
 {
-	if (!odb_source_read_object_stream(out, odb->source, oid))
+	int ret;
+
+	/*
+	 * Opening a stream looks at pack windows and loose objects, which
+	 * must not happen in parallel with other object reads.
+	 */
+	obj_read_lock();
+	ret = odb_source_read_object_stream(out, odb->source, oid);
+	obj_read_unlock();
+	if (!ret)
 		return 0;
 	return open_istream_incore(out, odb, oid);
 }
