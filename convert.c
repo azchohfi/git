@@ -1964,9 +1964,10 @@ static struct stream_filter_vtbl ident_vtbl = {
 static struct stream_filter *ident_filter(const struct object_id *oid)
 {
 	struct ident_filter *ident = xmalloc(sizeof(*ident));
+	char hex[GIT_MAX_HEXSZ + 1];
 
 	xsnprintf(ident->ident, sizeof(ident->ident),
-		  ": %s $", oid_to_hex(oid));
+		  ": %s $", oid_to_hex_r(hex, oid));
 	strbuf_init(&ident->left, 0);
 	ident->filter.vtbl = &ident_vtbl;
 	ident->state = 0;
