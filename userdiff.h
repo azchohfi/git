@@ -3,6 +3,7 @@
 
 #include "notes-cache.h"
 
+struct attr_check;
 struct index_state;
 struct repository;
 
@@ -43,6 +44,14 @@ int userdiff_config(const char *k, const char *v);
 struct userdiff_driver *userdiff_find_by_name(const char *name);
 struct userdiff_driver *userdiff_find_by_path(struct index_state *istate,
 					      const char *path);
+/*
+ * Like userdiff_find_by_path(), but with an attr_check owned by the caller
+ * and allocated on first use, so that several threads can look up drivers
+ * at the same time, each with its own (see git_attr_prepare_threads()).
+ */
+struct userdiff_driver *userdiff_find_by_path_with(struct index_state *istate,
+						   const char *path,
+						   struct attr_check **check);
 
 /*
  * Initialize any textconv-related fields in the driver and return it, or NULL

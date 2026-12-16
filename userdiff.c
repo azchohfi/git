@@ -535,24 +535,31 @@ struct userdiff_driver *userdiff_find_by_name(const char *name)
 	return driver;
 }
 
+struct userdiff_driver *userdiff_find_by_path_with(struct index_state *istate,
+						   const char *path,
+						   struct attr_check **check)
+{
+	if (!*check)
+		*check = attr_check_initl("diff", NULL);
+	if (!path)
+		return NULL;
+	git_check_attr(istate, path, *check);
+
+	if (ATTR_TRUE((*check)->items[0].value))
+		return &driver_true;
+	if (ATTR_FALSE((*check)->items[0].value))
+		return &driver_false;
+	if (ATTR_UNSET((*check)->items[0].value))
+		return NULL;
+	return userdiff_find_by_name((*check)->items[0].value);
+}
+
 struct userdiff_driver *userdiff_find_by_path(struct index_state *istate,
 					      const char *path)
 {
 	static struct attr_check *check;
 
-	if (!check)
-		check = attr_check_initl("diff", NULL);
-	if (!path)
-		return NULL;
-	git_check_attr(istate, path, check);
-
-	if (ATTR_TRUE(check->items[0].value))
-		return &driver_true;
-	if (ATTR_FALSE(check->items[0].value))
-		return &driver_false;
-	if (ATTR_UNSET(check->items[0].value))
-		return NULL;
-	return userdiff_find_by_name(check->items[0].value);
+	return userdiff_find_by_path_with(istate, path, &check);
 }
 
 struct userdiff_driver *userdiff_get_textconv(struct repository *r,

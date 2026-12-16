@@ -9,6 +9,7 @@
 
 #include "builtin.h"
 #include "abspath.h"
+#include "attr.h"
 #include "environment.h"
 #include "gettext.h"
 #include "hex.h"
@@ -108,8 +109,9 @@ static int skip_first_line;
 
 static void add_work(struct grep_opt *opt, struct grep_source *gs)
 {
-	if (opt->binary != GREP_BINARY_TEXT)
-		grep_source_load_driver(gs, opt->repo->index);
+	if (opt->binary != GREP_BINARY_TEXT &&
+	    !grep_driver_lookup_in_threads(opt))
+		grep_source_load_driver(opt, gs);
 
 	grep_lock();
 
@@ -212,6 +214,7 @@ static void *run(void *arg)
 		work_done(w);
 	}
 	free_grep_patterns(opt);
+	attr_check_free(opt->attr_check);
 	free(opt);
 
 	return (void*) (intptr_t) hit;
@@ -234,6 +237,15 @@ static void start_threads(struct grep_opt *opt)
 	pthread_cond_init(&cond_result, NULL);
 	grep_use_locks = 1;
 	enable_obj_read_lock();
+
+	/*
+	 * Without submodules, every source is looked up in the same index,
+	 * so the threads can look up the userdiff drivers themselves.
+	 */
+	if (!recurse_submodules) {
+		git_attr_prepare_threads();
+		grep_attr_threads = 1;
+	}
 
 	for (i = 0; i < ARRAY_SIZE(todo); i++) {
 		strbuf_init(&todo[i].out, 0);
@@ -288,6 +300,7 @@ static int wait_all(void)
 	pthread_cond_destroy(&cond_write);
 	pthread_cond_destroy(&cond_result);
 	grep_use_locks = 0;
+	grep_attr_threads = 0;
 	disable_obj_read_lock();
 
 	return hit;

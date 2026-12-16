@@ -15,8 +15,7 @@
 #include "help.h"
 
 static int grep_source_load(struct grep_source *gs);
-static int grep_source_is_binary(struct grep_source *gs,
-				 struct index_state *istate);
+static int grep_source_is_binary(struct grep_opt *opt, struct grep_source *gs);
 
 static void std_output(struct grep_opt *opt UNUSED, const void *buf, size_t size)
 {
@@ -203,6 +202,7 @@ struct grep_opt *grep_opt_dup(const struct grep_opt *opt)
 	struct grep_opt *ret = xmalloc(sizeof(struct grep_opt));
 	*ret = *opt;
 
+	ret->attr_check = NULL;
 	ret->pattern_list = NULL;
 	ret->pattern_tail = &ret->pattern_list;
 
@@ -1333,7 +1333,7 @@ static int match_funcname(struct grep_opt *opt, struct grep_source *gs,
 {
 	xdemitconf_t *xecfg = opt->priv;
 	if (xecfg && !xecfg->find_func) {
-		grep_source_load_driver(gs, opt->repo->index);
+		grep_source_load_driver(opt, gs);
 		if (gs->driver->funcname.pattern) {
 			const struct userdiff_funcname *pe = &gs->driver->funcname;
 			xdiff_set_find_func(xecfg, pe->pattern, pe->cflags);
@@ -1603,7 +1603,7 @@ static int grep_source_1(struct grep_opt *opt, struct grep_source *gs, int colle
 	opt->last_shown = 0;
 
 	if (opt->allow_textconv) {
-		grep_source_load_driver(gs, opt->repo->index);
+		grep_source_load_driver(opt, gs);
 		/*
 		 * We might set up the shared textconv cache data here, which
 		 * is not thread-safe. Also, get_oid_with_context() and
@@ -1625,11 +1625,11 @@ static int grep_source_1(struct grep_opt *opt, struct grep_source *gs, int colle
 	if (!textconv) {
 		switch (opt->binary) {
 		case GREP_BINARY_DEFAULT:
-			if (grep_source_is_binary(gs, opt->repo->index))
+			if (grep_source_is_binary(opt, gs))
 				binary_match_only = 1;
 			break;
 		case GREP_BINARY_NOMATCH:
-			if (grep_source_is_binary(gs, opt->repo->index))
+			if (grep_source_is_binary(opt, gs))
 				return 0; /* Assume unmatch */
 			break;
 		case GREP_BINARY_TEXT:
@@ -1995,24 +1995,39 @@ static int grep_source_load(struct grep_source *gs)
 	BUG("invalid grep_source type to load");
 }
 
-void grep_source_load_driver(struct grep_source *gs,
-			     struct index_state *istate)
+int grep_attr_threads;
+
+int grep_driver_lookup_in_threads(struct grep_opt *opt)
 {
+	struct index_state *istate = opt->repo->index;
+
+	return grep_attr_threads && !(istate && istate->sparse_index);
+}
+
+void grep_source_load_driver(struct grep_opt *opt, struct grep_source *gs)
+{
+	struct index_state *istate = opt->repo->index;
+
 	if (gs->driver)
 		return;
 
-	grep_attr_lock();
-	if (gs->path)
-		gs->driver = userdiff_find_by_path(istate, gs->path);
+	if (grep_driver_lookup_in_threads(opt)) {
+		if (gs->path)
+			gs->driver = userdiff_find_by_path_with(istate, gs->path,
+								&opt->attr_check);
+	} else {
+		grep_attr_lock();
+		if (gs->path)
+			gs->driver = userdiff_find_by_path(istate, gs->path);
+		grep_attr_unlock();
+	}
 	if (!gs->driver)
 		gs->driver = userdiff_find_by_name("default");
-	grep_attr_unlock();
 }
 
-static int grep_source_is_binary(struct grep_source *gs,
-				 struct index_state *istate)
+static int grep_source_is_binary(struct grep_opt *opt, struct grep_source *gs)
 {
-	grep_source_load_driver(gs, istate);
+	grep_source_load_driver(opt, gs);
 	if (gs->driver->binary != -1)
 		return gs->driver->binary;
 

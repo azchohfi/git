@@ -26,6 +26,7 @@ typedef int pcre2_general_context;
 #include "thread-utils.h"
 #include "userdiff.h"
 
+struct attr_check;
 struct repository;
 
 enum grep_pat_token {
@@ -136,6 +137,9 @@ struct grep_opt {
 	 * t7814-grep-recurse-submodules.sh for more information.
 	 */
 	struct repository *repo;
+
+	/* for the userdiff driver lookups of one thread, see grep_attr_threads */
+	struct attr_check *attr_check;
 
 	int linenum;
 	int columnnum;
@@ -248,8 +252,7 @@ void grep_source_init_oid(struct grep_source *gs, const char *name,
 			  struct repository *repo);
 void grep_source_clear_data(struct grep_source *gs);
 void grep_source_clear(struct grep_source *gs);
-void grep_source_load_driver(struct grep_source *gs,
-			     struct index_state *istate);
+void grep_source_load_driver(struct grep_opt *opt, struct grep_source *gs);
 
 
 int grep_source(struct grep_opt *opt, struct grep_source *gs);
@@ -262,5 +265,15 @@ struct grep_opt *grep_opt_dup(const struct grep_opt *opt);
  */
 extern int grep_use_locks;
 extern pthread_mutex_t grep_attr_mutex;
+
+/*
+ * Set while "git grep" runs threads that may look up userdiff drivers at
+ * the same time, each with its own grep_opt->attr_check (see
+ * git_attr_prepare_threads()). Then the driver of a source is looked up by
+ * the thread that greps it instead of beforehand, unless the index is
+ * sparse.
+ */
+extern int grep_attr_threads;
+int grep_driver_lookup_in_threads(struct grep_opt *opt);
 
 #endif
