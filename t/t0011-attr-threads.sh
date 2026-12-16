@@ -10,6 +10,12 @@ answer.
 
 . ./test-lib.sh
 
+if ! test_have_prereq PTHREADS
+then
+	skip_all='attribute thread tests require pthreads'
+	test_done
+fi
+
 test_expect_success 'setup a tree with nested attributes' '
 	cat >.gitattributes <<-\EOF &&
 	[attr]mybinary -diff -text myattr=bin

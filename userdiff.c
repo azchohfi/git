@@ -534,11 +534,9 @@ static void prepare_word_regex(struct userdiff_driver *driver)
 
 void userdiff_prepare_threads(void)
 {
-	size_t i;
-
-	for (i = 0; i < ARRAY_SIZE(builtin_drivers); i++)
+	for (size_t i = 0; i < ARRAY_SIZE(builtin_drivers); i++)
 		prepare_word_regex(&builtin_drivers[i]);
-	for (i = 0; i < ndrivers; i++)
+	for (int i = 0; i < ndrivers; i++)
 		prepare_word_regex(&drivers[i]);
 }
 
