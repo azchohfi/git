@@ -86,5 +86,15 @@ test_expect_success 'one attr_check per thread, cold start, from the index' '
 	grep "mismatches 0" out
 '
 
+test_expect_success 'one attr_check per thread, in a sparse checkout' '
+	test_config core.sparseCheckout true &&
+	mkdir -p .git/info &&
+	echo "/*" >.git/info/sparse-checkout &&
+	test_when_finished "rm .git/info/sparse-checkout" &&
+	test-tool attr-threads --cold --checkout \
+		text eol diff ident myattr crlf <paths >out &&
+	grep "mismatches 0" out
+'
+
 
 test_done
