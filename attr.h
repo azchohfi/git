@@ -212,7 +212,8 @@ const char *git_attr_name(const struct git_attr *);
 /*
  * git_check_attr() may be called from several threads at once if:
  *
- *  - git_attr_prepare_threads() was called before starting the threads,
+ *  - git_attr_prepare_threads() was called with that index before starting
+ *    the threads,
  *    and nothing changes the attribute sources afterwards (no
  *    git_attr_set_direction(), set_git_attr_source() or new
  *    configuration);
@@ -224,7 +225,7 @@ const char *git_attr_name(const struct git_attr *);
  *
  * Lookups still serialize briefly on the global attribute dictionary.
  */
-void git_attr_prepare_threads(void);
+void git_attr_prepare_threads(struct index_state *istate);
 
 void git_check_attr(struct index_state *istate,
 		    const char *path,

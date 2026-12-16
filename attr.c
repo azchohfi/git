@@ -1350,7 +1350,7 @@ static const char *compute_builtin_attr(struct index_state *istate,
 	return ATTR__UNSET;
 }
 
-void git_attr_prepare_threads(void)
+void git_attr_prepare_threads(struct index_state *istate)
 {
 	static const unsigned int modes[] = {
 		0040000, 0100644, 0100755, 0120000, 0160000
@@ -1369,6 +1369,9 @@ void git_attr_prepare_threads(void)
 		object_mode_attr = git_attr("builtin_objectmode");
 	for (i = 0; i < ARRAY_SIZE(modes); i++)
 		interned_mode_string(modes[i]);
+	/* read_attr_from_index() asks whether a path is in the sparse cone */
+	if (istate)
+		init_sparse_checkout_patterns(istate);
 }
 
 void git_check_attr(struct index_state *istate,

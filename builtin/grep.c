@@ -244,7 +244,7 @@ static void start_threads(struct grep_opt *opt)
 	 * so the threads can look up the userdiff drivers themselves.
 	 */
 	if (!recurse_submodules) {
-		git_attr_prepare_threads();
+		git_attr_prepare_threads(opt->repo->index);
 		userdiff_prepare_threads();
 		grep_attr_threads = 1;
 	}

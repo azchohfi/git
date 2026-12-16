@@ -189,7 +189,7 @@ int cmd__attr_threads(int argc, const char **argv)
 		}
 	}
 	enable_obj_read_lock();
-	git_attr_prepare_threads();
+	git_attr_prepare_threads(the_repository->index);
 	pthread_mutex_init(&s.mutex, NULL);
 	pthread_cond_init(&s.start, NULL);
 	s.nr_threads = nr_threads;
