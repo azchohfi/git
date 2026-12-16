@@ -2318,6 +2318,32 @@ int mingw_kill(pid_t pid, int sig)
 	return -1;
 }
 
+struct getenv_buffers {
+	char *values[64];
+	size_t next;
+};
+
+static DWORD getenv_key;
+
+static void CALLBACK free_getenv_buffers(void *data)
+{
+	struct getenv_buffers *buffers = data;
+	size_t i;
+
+	if (!buffers)
+		return;
+	for (i = 0; i < ARRAY_SIZE(buffers->values); i++)
+		free(buffers->values[i]);
+	free(buffers);
+}
+
+static BOOL CALLBACK init_getenv_key(PINIT_ONCE once UNUSED, void *data UNUSED,
+				     void **context UNUSED)
+{
+	getenv_key = FlsAlloc(free_getenv_buffers);
+	return getenv_key != FLS_OUT_OF_INDEXES;
+}
+
 /*
  * UTF-8 versions of getenv(), putenv() and unsetenv().
  * Internally, they use the CRT's stock UNICODE routines
@@ -2325,9 +2351,8 @@ int mingw_kill(pid_t pid, int sig)
  */
 char *mingw_getenv(const char *name)
 {
-#define GETENV_MAX_RETAIN 64
-	static char *values[GETENV_MAX_RETAIN];
-	static int value_counter;
+	static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+	struct getenv_buffers *buffers;
 	size_t len_key, len_value;
 	wchar_t *w_key;
 	char *value;
@@ -2361,14 +2386,21 @@ char *mingw_getenv(const char *name)
 	xwcstoutf(value, w_value, len_value);
 
 	/*
-	 * We return `value` which is an allocated value and the caller is NOT
-	 * expecting to have to free it, so we keep a round-robin array,
-	 * invalidating the buffer after GETENV_MAX_RETAIN getenv() calls.
+	 * Keep the last 64 results on this thread. Another thread must not
+	 * evict a value while its caller is still reading it.
 	 */
-	free(values[value_counter]);
-	values[value_counter++] = value;
-	if (value_counter >= ARRAY_SIZE(values))
-		value_counter = 0;
+	if (!InitOnceExecuteOnce(&once, init_getenv_key, NULL, NULL))
+		die("could not allocate thread-local storage for getenv");
+	buffers = FlsGetValue(getenv_key);
+	if (!buffers) {
+		buffers = calloc(1, sizeof(*buffers));
+		if (!buffers || !FlsSetValue(getenv_key, buffers))
+			die("could not initialize thread-local storage for getenv");
+	}
+	free(buffers->values[buffers->next]);
+	buffers->values[buffers->next++] = value;
+	if (buffers->next == ARRAY_SIZE(buffers->values))
+		buffers->next = 0;
 
 	return value;
 }
