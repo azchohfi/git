@@ -41,6 +41,7 @@ typedef int (*each_userdiff_driver_fn)(struct userdiff_driver *,
 				       enum userdiff_driver_type, void *);
 
 int userdiff_config(const char *k, const char *v);
+void userdiff_prepare_threads(void);
 struct userdiff_driver *userdiff_find_by_name(const char *name);
 struct userdiff_driver *userdiff_find_by_path(struct index_state *istate,
 					      const char *path);

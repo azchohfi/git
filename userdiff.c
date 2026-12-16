@@ -523,15 +523,30 @@ int userdiff_config(const char *k, const char *v)
 	return 0;
 }
 
-struct userdiff_driver *userdiff_find_by_name(const char *name)
+static void prepare_word_regex(struct userdiff_driver *driver)
 {
-	int len = strlen(name);
-	struct userdiff_driver *driver = userdiff_find_by_namelen(name, len);
 	if (driver && driver->word_regex_multi_byte) {
 		if (regexec_supports_multi_byte_chars())
 			driver->word_regex = driver->word_regex_multi_byte;
 		driver->word_regex_multi_byte = NULL;
 	}
+}
+
+void userdiff_prepare_threads(void)
+{
+	size_t i;
+
+	for (i = 0; i < ARRAY_SIZE(builtin_drivers); i++)
+		prepare_word_regex(&builtin_drivers[i]);
+	for (i = 0; i < ndrivers; i++)
+		prepare_word_regex(&drivers[i]);
+}
+
+struct userdiff_driver *userdiff_find_by_name(const char *name)
+{
+	struct userdiff_driver *driver = userdiff_find_by_namelen(name, strlen(name));
+
+	prepare_word_regex(driver);
 	return driver;
 }
 

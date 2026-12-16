@@ -36,6 +36,7 @@
 #include "promisor-remote.h"
 #include "read-cache-ll.h"
 #include "write-or-die.h"
+#include "userdiff.h"
 
 static const char *grep_prefix;
 
@@ -244,6 +245,7 @@ static void start_threads(struct grep_opt *opt)
 	 */
 	if (!recurse_submodules) {
 		git_attr_prepare_threads();
+		userdiff_prepare_threads();
 		grep_attr_threads = 1;
 	}
 

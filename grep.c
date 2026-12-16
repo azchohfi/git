@@ -7,6 +7,7 @@
 #include "hex.h"
 #include "odb.h"
 #include "pretty.h"
+#include "read-cache-ll.h"
 #include "userdiff.h"
 #include "xdiff-interface.h"
 #include "diff.h"
@@ -2015,14 +2016,16 @@ void grep_source_load_driver(struct grep_opt *opt, struct grep_source *gs)
 		if (gs->path)
 			gs->driver = userdiff_find_by_path_with(istate, gs->path,
 								&opt->attr_check);
+		if (!gs->driver)
+			gs->driver = userdiff_find_by_name("default");
 	} else {
 		grep_attr_lock();
 		if (gs->path)
 			gs->driver = userdiff_find_by_path(istate, gs->path);
+		if (!gs->driver)
+			gs->driver = userdiff_find_by_name("default");
 		grep_attr_unlock();
 	}
-	if (!gs->driver)
-		gs->driver = userdiff_find_by_name("default");
 }
 
 static int grep_source_is_binary(struct grep_opt *opt, struct grep_source *gs)
