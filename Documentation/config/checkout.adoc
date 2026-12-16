@@ -49,6 +49,6 @@ well the parallel version performs.
 	starting that many worker processes. Threads cost less to start and
 	share one delta base cache, but they share the object store, whose
 	accesses are serialized (except for zlib inflation). Each thread
-	writes the files of one directory at a time, the directories with
-	the most files first. Ignored on platforms
+	writes the files of one directory at a time, starting with the
+	directory that has the most files. Ignored on platforms
 	without thread support. The default is false.

@@ -666,7 +666,7 @@ struct pc_threads {
 	struct checkout *state;
 	pthread_mutex_t mutex;
 	pthread_cond_t cond;
-	struct pc_run *runs;	/* largest first */
+	struct pc_run *runs;	/* index order, largest first */
 	size_t nr_runs;
 	size_t next_run;	/* first run not handed out yet */
 	size_t done;	/* items written, for the progress meter */
@@ -703,34 +703,34 @@ static size_t directory_run_end(size_t start)
 	return i;
 }
 
-static int compare_runs(const void *a_, const void *b_)
-{
-	const struct pc_run *a = a_, *b = b_;
-	size_t a_nr = a->end - a->start, b_nr = b->end - b->start;
-
-	if (a_nr != b_nr)
-		return a_nr < b_nr ? 1 : -1;
-	return a->start < b->start ? -1 : a->start > b->start;
-}
-
 /*
- * Split the queue into directory runs and order them by size, largest
- * first. Otherwise a large directory near the end of the queue (node.js
- * has almost 5,000 files in test/parallel/) keeps one thread busy long
- * after the others ran out of work.
+ * Split the queue into directory runs, in index order, and hand out the
+ * largest one first. Otherwise a large directory near the end of the
+ * queue (node.js has almost 5,000 files in test/parallel/) keeps one
+ * thread busy long after the others ran out of work. Sorting all runs by
+ * size helped no more than this and made threads hold more large blobs at
+ * the same time.
  */
 static void prepare_runs(struct pc_threads *t)
 {
-	size_t start, end, alloc = 0;
+	size_t start, end, alloc = 0, i, largest = 0;
+	struct pc_run run;
 
 	for (start = 0; start < parallel_checkout.nr; start = end) {
 		end = directory_run_end(start);
 		ALLOC_GROW(t->runs, t->nr_runs + 1, alloc);
 		t->runs[t->nr_runs].start = start;
 		t->runs[t->nr_runs].end = end;
+		if (end - start > t->runs[largest].end - t->runs[largest].start)
+			largest = t->nr_runs;
 		t->nr_runs++;
 	}
-	QSORT(t->runs, t->nr_runs, compare_runs);
+	if (!largest)
+		return;
+	run = t->runs[largest];
+	for (i = largest; i > 0; i--)
+		t->runs[i] = t->runs[i - 1];
+	t->runs[0] = run;
 }
 
 static void *pc_writer_thread(void *data)
