@@ -13,17 +13,14 @@
 #include "thread-utils.h"
 
 /*
- * test-tool attr-threads [--shared] [--checkout] [--threads=<n>]
- *                        [--rounds=<n>] <attr>... < paths
+ * test-tool attr-threads [--cold] [--checkout] <attr>... < paths
  *
  * Looks up <attr> for every path read from stdin, first in one thread to
  * get the expected values, then from <n> threads at once, each going
  * through all the paths <rounds> times in its own shuffled order.
  * Prints the number of lookups whose result differed from the expected
- * one. Each thread has its own "struct attr_check". --shared makes them
- * share one instead (as convert_attrs() does), which is not supported
- * and only useful to see what goes wrong. With
- * --checkout, attributes are read in GIT_ATTR_CHECKOUT direction, i.e.
+ * one. Each thread has its own "struct attr_check". With --checkout,
+ * attributes are read in GIT_ATTR_CHECKOUT direction, i.e.
  * from the index, which involves the object store.
  */
 
@@ -33,7 +30,6 @@ struct shared {
 	const char **attrs;
 	int nr_attrs;
 	int rounds;
-	struct attr_check *shared_check;
 	char **cold;	/* --cold: first answer per path, to compare afterwards */
 	int mismatches;
 	pthread_mutex_t mutex;
@@ -89,7 +85,7 @@ static void *run(void *data)
 {
 	struct worker *w = data;
 	struct shared *s = w->s;
-	struct attr_check *check = s->shared_check ? s->shared_check : new_check(s);
+	struct attr_check *check = new_check(s);
 	size_t nr = s->paths->nr, *order, i;
 	int r, mismatches = 0;
 
@@ -134,8 +130,7 @@ static void *run(void *data)
 	}
 
 	free(order);
-	if (!s->shared_check)
-		attr_check_free(check);
+	attr_check_free(check);
 
 	pthread_mutex_lock(&s->mutex);
 	s->mismatches += mismatches;
@@ -147,27 +142,19 @@ int cmd__attr_threads(int argc, const char **argv)
 {
 	struct string_list paths = STRING_LIST_INIT_DUP;
 	struct strbuf line = STRBUF_INIT;
-	struct shared s = { .paths = &paths, .rounds = 3 };
+	struct shared s = { .paths = &paths, .rounds = 5 };
 	struct attr_check *check;
 	struct worker *workers;
-	int nr_threads = 8, shared = 0, checkout = 0, cold = 0, prepare = 0, i;
+	int nr_threads = 8, checkout = 0, cold = 0, i;
 	size_t k;
 
 	setup_git_directory(the_repository);
 
 	for (argc--, argv++; argc && starts_with(*argv, "--"); argc--, argv++) {
-		if (!strcmp(*argv, "--shared"))
-			shared = 1;
-		else if (!strcmp(*argv, "--checkout"))
+		if (!strcmp(*argv, "--checkout"))
 			checkout = 1;
 		else if (!strcmp(*argv, "--cold"))
 			cold = 1;
-		else if (!strcmp(*argv, "--prepare"))
-			prepare = 1;
-		else if (skip_prefix(*argv, "--threads=", argv))
-			nr_threads = atoi(*argv);
-		else if (skip_prefix(*argv, "--rounds=", argv))
-			s.rounds = atoi(*argv);
 		else
 			die("unknown option '%s'", *argv);
 	}
@@ -183,6 +170,8 @@ int cmd__attr_threads(int argc, const char **argv)
 
 	while (strbuf_getline(&line, stdin) != EOF)
 		string_list_append(&paths, line.buf);
+	if (!paths.nr)
+		die("expected at least one path");
 
 	/*
 	 * Expected values, from a single thread. With --cold, the threads
@@ -199,13 +188,8 @@ int cmd__attr_threads(int argc, const char **argv)
 			s.expected[k] = format_result(check);
 		}
 	}
-	if (shared)
-		s.shared_check = check;
-
-	if (checkout)
-		enable_obj_read_lock();
-	if (prepare)
-		git_attr_prepare_threads();
+	enable_obj_read_lock();
+	git_attr_prepare_threads();
 	pthread_mutex_init(&s.mutex, NULL);
 	pthread_cond_init(&s.start, NULL);
 	s.nr_threads = nr_threads;
@@ -217,9 +201,11 @@ int cmd__attr_threads(int argc, const char **argv)
 			die("could not start thread");
 	}
 	for (i = 0; i < nr_threads; i++)
-		pthread_join(workers[i].thread, NULL);
-	if (checkout)
-		disable_obj_read_lock();
+		if (pthread_join(workers[i].thread, NULL))
+			die("could not join thread");
+	pthread_cond_destroy(&s.start);
+	pthread_mutex_destroy(&s.mutex);
+	disable_obj_read_lock();
 
 	if (cold) {
 		for (k = 0; k < paths.nr; k++) {
