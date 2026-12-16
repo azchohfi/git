@@ -5,6 +5,7 @@
 #include "trace2/tr2_dst.h"
 #include "trace2/tr2_sid.h"
 #include "trace2/tr2_sysenv.h"
+#include "trace2/tr2_tls.h"
 
 /*
  * How many attempts we will make at creating an automatically-named trace file.
@@ -381,10 +382,15 @@ void tr2_dst_write_line(struct tr2_dst *dst, struct strbuf *buf_line)
 	 * a short-write.
 	 *
 	 * If we get an IO error, just close the trace dst.
+	 *
+	 * The sigchain is process-wide, so threads writing trace lines at
+	 * the same time must not push and pop SIGPIPE concurrently.
 	 */
+	tr2tls_lock();
 	sigchain_push(SIGPIPE, SIG_IGN);
 	bytes = write(fd, buf_line->buf, buf_line->len);
 	sigchain_pop(SIGPIPE);
+	tr2tls_unlock();
 	if (bytes >= 0)
 		return;
 
