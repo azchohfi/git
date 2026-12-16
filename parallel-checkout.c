@@ -7,10 +7,13 @@
 #include "gettext.h"
 #include "hash.h"
 #include "hex.h"
+#include "odb.h"
 #include "parallel-checkout.h"
 #include "pkt-line.h"
 #include "progress.h"
 #include "read-cache-ll.h"
+#include "replace-object.h"
+#include "repository.h"
 #include "run-command.h"
 #include "sigchain.h"
 #include "odb/streaming.h"
@@ -292,9 +295,12 @@ static int write_pc_item_to_fd(struct parallel_checkout_item *pc_item, int fd,
 	}
 
 	blob = read_blob_entry(pc_item->ce, &size);
-	if (!blob)
+	if (!blob) {
+		char hex[GIT_MAX_HEXSZ + 1];
 		return error("cannot read object %s '%s'",
-			     oid_to_hex(&pc_item->ce->oid), pc_item->ce->name);
+			     oid_to_hex_r(hex, &pc_item->ce->oid),
+			     pc_item->ce->name);
+	}
 
 	/*
 	 * checkout metadata is used to give context for external process
@@ -333,7 +339,7 @@ static int close_and_clear(int *fd)
 }
 
 void write_pc_item(struct parallel_checkout_item *pc_item,
-		   struct checkout *state)
+		   struct checkout *state, struct cache_def *cache)
 {
 	unsigned int mode = (pc_item->ce->ce_mode & 0100) ? 0777 : 0666;
 	int fd = -1, fstat_done = 0;
@@ -351,8 +357,12 @@ void write_pc_item(struct parallel_checkout_item *pc_item,
 	 * a symlink (checked out after we enqueued this entry for parallel
 	 * checkout). Thus, we must check the leading dirs again.
 	 */
-	if (dir_sep && !has_dirs_only_path(path.buf, dir_sep - path.buf,
-					   state->base_dir_len)) {
+	if (dir_sep &&
+	    !(cache ?
+	      threaded_has_dirs_only_path(cache, path.buf, dir_sep - path.buf,
+					  state->base_dir_len) :
+	      has_dirs_only_path(path.buf, dir_sep - path.buf,
+				 state->base_dir_len))) {
 		pc_item->status = PC_ITEM_COLLIDED;
 		trace2_data_string("pcheckout", NULL, "collision/dirname", path.buf);
 		goto out;
@@ -642,10 +652,210 @@ static void write_items_sequentially(struct checkout *state)
 
 	for (i = 0; i < parallel_checkout.nr; i++) {
 		struct parallel_checkout_item *pc_item = &parallel_checkout.items[i];
-		write_pc_item(pc_item, state);
+		write_pc_item(pc_item, state, NULL);
 		if (pc_item->status != PC_ITEM_COLLIDED)
 			advance_progress_meter();
 	}
+}
+
+struct pc_run {
+	size_t start, end;	/* queued items [start, end) of one directory */
+};
+
+struct pc_threads {
+	struct checkout *state;
+	pthread_mutex_t mutex;
+	pthread_cond_t cond;
+	struct pc_run *runs;	/* largest first */
+	size_t nr_runs;
+	size_t next_run;	/* first run not handed out yet */
+	size_t done;	/* items written, for the progress meter */
+	int running;	/* writer threads that have not finished */
+};
+
+/*
+ * Find the end of the run of queued items that are in the same directory
+ * as the item at "start". Creating files in one directory from several
+ * threads at once can be slower than creating them one after another (we
+ * measured this on NTFS), so a directory's files stay on one thread. The
+ * queue is in index order, so most of a directory's files are next to
+ * each other.
+ */
+static size_t directory_run_end(size_t start)
+{
+	size_t i;
+	const char *name, *slash;
+	size_t dirlen;
+
+	name = parallel_checkout.items[start].ce->name;
+	slash = strrchr(name, '/');
+	dirlen = slash ? slash - name + 1 : 0;
+
+	for (i = start + 1; i < parallel_checkout.nr; i++) {
+		const struct cache_entry *ce = parallel_checkout.items[i].ce;
+
+		if (ce_namelen(ce) <= dirlen ||
+		    strncmp(ce->name, name, dirlen) ||
+		    strchr(ce->name + dirlen, '/'))
+			break;
+	}
+
+	return i;
+}
+
+static int compare_runs(const void *a_, const void *b_)
+{
+	const struct pc_run *a = a_, *b = b_;
+	size_t a_nr = a->end - a->start, b_nr = b->end - b->start;
+
+	if (a_nr != b_nr)
+		return a_nr < b_nr ? 1 : -1;
+	return a->start < b->start ? -1 : a->start > b->start;
+}
+
+/*
+ * Split the queue into directory runs and order them by size, largest
+ * first. Otherwise a large directory near the end of the queue (node.js
+ * has almost 5,000 files in test/parallel/) keeps one thread busy long
+ * after the others ran out of work.
+ */
+static void prepare_runs(struct pc_threads *t)
+{
+	size_t start, end, alloc = 0;
+
+	for (start = 0; start < parallel_checkout.nr; start = end) {
+		end = directory_run_end(start);
+		ALLOC_GROW(t->runs, t->nr_runs + 1, alloc);
+		t->runs[t->nr_runs].start = start;
+		t->runs[t->nr_runs].end = end;
+		t->nr_runs++;
+	}
+	QSORT(t->runs, t->nr_runs, compare_runs);
+}
+
+static void *pc_writer_thread(void *data)
+{
+	struct pc_threads *t = data;
+	struct cache_def cache = CACHE_DEF_INIT;
+
+	trace2_thread_start("pc_writer");
+
+	for (;;) {
+		struct pc_run run;
+		size_t i, done = 0;
+
+		pthread_mutex_lock(&t->mutex);
+		if (t->next_run >= t->nr_runs) {
+			pthread_mutex_unlock(&t->mutex);
+			break;
+		}
+		run = t->runs[t->next_run++];
+		pthread_mutex_unlock(&t->mutex);
+
+		for (i = run.start; i < run.end; i++) {
+			struct parallel_checkout_item *pc_item =
+				&parallel_checkout.items[i];
+
+			write_pc_item(pc_item, t->state, &cache);
+			if (pc_item->status != PC_ITEM_COLLIDED)
+				done++;
+		}
+
+		pthread_mutex_lock(&t->mutex);
+		t->done += done;
+		pthread_cond_signal(&t->cond);
+		pthread_mutex_unlock(&t->mutex);
+	}
+
+	cache_def_clear(&cache);
+
+	pthread_mutex_lock(&t->mutex);
+	t->running--;
+	pthread_cond_signal(&t->cond);
+	pthread_mutex_unlock(&t->mutex);
+
+	trace2_thread_exit();
+	return NULL;
+}
+
+/*
+ * Write the queued items with threads in this process instead of
+ * checkout--worker processes. The threads read objects with
+ * enable_obj_read_lock(), which serializes the object store but lets
+ * zlib inflation run in parallel, and each has its own lstat cache. They
+ * store each item's status and stat data in the queue, like
+ * parse_and_save_result() does for the worker processes, so
+ * handle_results() works the same for both.
+ */
+static void write_items_in_threads(struct checkout *state, int num_threads)
+{
+	struct pc_threads t = { .state = state, .running = num_threads };
+	pthread_t *threads;
+	size_t shown = 0;
+	int i, running;
+
+	prepare_runs(&t);
+
+	/* Lazily initialized state that the threads would race on. */
+	prepare_repo_settings(the_repository);
+	if (replace_refs_enabled(the_repository))
+		prepare_replace_object(the_repository);
+	enable_obj_read_lock();
+
+	pthread_mutex_init(&t.mutex, NULL);
+	pthread_cond_init(&t.cond, NULL);
+	ALLOC_ARRAY(threads, num_threads);
+	for (i = 0; i < num_threads; i++) {
+		int err = pthread_create(&threads[i], NULL, pc_writer_thread, &t);
+		if (err)
+			die(_("unable to create checkout thread: %s"),
+			    strerror(err));
+	}
+
+	/* Keep the progress meter moving while the threads write. */
+	do {
+		size_t done;
+
+		pthread_mutex_lock(&t.mutex);
+		while (t.running && t.done == shown)
+			pthread_cond_wait(&t.cond, &t.mutex);
+		done = t.done;
+		running = t.running;
+		pthread_mutex_unlock(&t.mutex);
+
+		for (; shown < done; shown++)
+			advance_progress_meter();
+	} while (running);
+
+	for (i = 0; i < num_threads; i++) {
+		int err = pthread_join(threads[i], NULL);
+		if (err)
+			die(_("unable to join checkout thread: %s"),
+			    strerror(err));
+	}
+
+	free(threads);
+	free(t.runs);
+	pthread_cond_destroy(&t.cond);
+	pthread_mutex_destroy(&t.mutex);
+	disable_obj_read_lock();
+}
+
+static int use_threads(void)
+{
+	int ret;
+
+	if (!HAVE_THREADS)
+		return 0;
+
+	ret = git_env_bool("GIT_TEST_CHECKOUT_THREADS", -1);
+	if (ret >= 0)
+		return ret;
+
+	if (!repo_config_get_bool(the_repository, "checkout.usethreads", &ret))
+		return ret;
+
+	return 0;
 }
 
 int run_parallel_checkout(struct checkout *state, int num_workers, int threshold,
@@ -665,6 +875,8 @@ int run_parallel_checkout(struct checkout *state, int num_workers, int threshold
 
 	if (num_workers <= 1 || parallel_checkout.nr < threshold) {
 		write_items_sequentially(state);
+	} else if (use_threads()) {
+		write_items_in_threads(state, num_workers);
 	} else {
 		struct pc_worker *workers = setup_workers(state, num_workers);
 		gather_results_from_workers(workers, num_workers);

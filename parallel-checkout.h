@@ -107,7 +107,14 @@ struct pc_item_result {
 
 #define PC_ITEM_RESULT_BASE_SIZE offsetof(struct pc_item_result, st)
 
+struct cache_def;
+
+/*
+ * Write pc_item to the working tree. Callers that write items from several
+ * threads pass a different lstat cache per thread, others pass NULL to use
+ * the default one.
+ */
 void write_pc_item(struct parallel_checkout_item *pc_item,
-		   struct checkout *state);
+		   struct checkout *state, struct cache_def *cache);
 
 #endif /* PARALLEL_CHECKOUT_H */

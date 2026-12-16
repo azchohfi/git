@@ -102,7 +102,7 @@ static void worker_loop(struct checkout *state)
 
 	for (i = 0; i < nr; i++) {
 		struct parallel_checkout_item *pc_item = &items[i];
-		write_pc_item(pc_item, state);
+		write_pc_item(pc_item, state, NULL);
 		report_result(pc_item);
 		release_pc_item_data(pc_item);
 	}

@@ -33,6 +33,38 @@ test_expect_success 'parallel-checkout with ident' '
 	)
 '
 
+test_expect_success 'checkout.useThreads selects writers and expands each ident' '
+	set_checkout_config 4 0 &&
+	git init ident-many &&
+	(
+		cd ident-many &&
+		unset GIT_TEST_CHECKOUT_THREADS &&
+		echo "* ident" >.gitattributes &&
+		for d in a b c d
+		do
+			mkdir "$d" &&
+			for i in $(test_seq 1 50)
+			do
+				echo "\$Id\$ $d/$i" >"$d/$i" || return 1
+			done || return 1
+		done &&
+		git add . &&
+		git ls-files --format="\$Id: %(objectname) \$ %(path)" a b c d >expect &&
+		rm -rf a b c d &&
+		GIT_TRACE2_EVENT="$(pwd)/trace" git -c checkout.useThreads=true checkout -- . &&
+		if test_have_prereq PTHREADS
+		then
+			test_grep ! checkout--worker trace &&
+			grep "\"event\":\"thread_start\".*:pc_writer\"" trace >writers &&
+			test_line_count = 4 writers
+		else
+			test_grep checkout--worker trace
+		fi &&
+		cat a/* b/* c/* d/* >actual &&
+		test_cmp expect actual
+	)
+'
+
 test_expect_success ICONV 'parallel-checkout with re-encoding' '
 	set_checkout_config 2 0 &&
 	git init encoding &&

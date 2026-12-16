@@ -106,13 +106,20 @@ test_expect_success 'setup repo for checkout with various types of changes' '
 	)
 '
 
-for mode in sequential parallel sequential-fallback
+for mode in sequential parallel threads sequential-fallback
 do
 	case $mode in
 	sequential)          workers=1 threshold=0 expected_workers=0 ;;
 	parallel)            workers=2 threshold=0 expected_workers=2 ;;
+	threads)             workers=2 threshold=0 expected_workers=2 ;;
 	sequential-fallback) workers=2 threshold=100 expected_workers=0 ;;
 	esac
+	if test $mode = threads
+	then
+		use_threads=true
+	else
+		use_threads=false
+	fi
 
 	test_expect_success "$mode checkout" '
 		repo=various_$mode &&
@@ -128,23 +135,32 @@ do
 		git -C $repo submodule foreach "git update-index --refresh" &&
 
 		set_checkout_config $workers $threshold &&
+		test_config_global checkout.useThreads $use_threads &&
 		test_checkout_workers $expected_workers \
 			git -C $repo checkout --recurse-submodules B2 &&
 		verify_checkout $repo
 	'
 done
 
-for mode in parallel sequential-fallback
+for mode in parallel threads sequential-fallback
 do
 	case $mode in
 	parallel)            workers=2 threshold=0 expected_workers=2 ;;
+	threads)             workers=2 threshold=0 expected_workers=2 ;;
 	sequential-fallback) workers=2 threshold=100 expected_workers=0 ;;
 	esac
+	if test $mode = threads
+	then
+		use_threads=true
+	else
+		use_threads=false
+	fi
 
 	test_expect_success "$mode checkout on clone" '
 		test_config_global protocol.file.allow always &&
 		repo=various_${mode}_clone &&
 		set_checkout_config $workers $threshold &&
+		test_config_global checkout.useThreads $use_threads &&
 		test_checkout_workers $expected_workers \
 			git clone --recurse-submodules --branch B2 various $repo &&
 		verify_checkout $repo
@@ -162,6 +178,8 @@ test_expect_success 'compare the working trees' '
 	#
 	git diff --no-index various_sequential various_parallel &&
 	git diff --no-index various_sequential various_parallel_clone &&
+	git diff --no-index various_sequential various_threads &&
+	git diff --no-index various_sequential various_threads_clone &&
 	git diff --no-index various_sequential various_sequential-fallback &&
 	git diff --no-index various_sequential various_sequential-fallback_clone
 '

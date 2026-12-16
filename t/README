@@ -468,6 +468,10 @@ GIT_TEST_CHECKOUT_WORKERS=<n> overrides the 'checkout.workers' setting
 to <n> and 'checkout.thresholdForParallelism' to 0, forcing the
 execution of the parallel-checkout code.
 
+GIT_TEST_CHECKOUT_THREADS=<boolean> overrides the 'checkout.useThreads'
+setting, so that parallel checkout writes the files with threads (true)
+or with worker processes (false).
+
 GIT_TEST_REQUIRE_PREREQ=<list> allows specifying a space separated list of
 prereqs that are required to succeed. If a prereq in this list is triggered by
 a test and then fails then the whole test run will abort. This can help to make
