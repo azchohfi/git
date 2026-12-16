@@ -10,6 +10,12 @@ answer.
 
 . ./test-lib.sh
 
+if ! test_have_prereq PTHREADS
+then
+	skip_all='attribute thread tests require pthreads'
+	test_done
+fi
+
 test_expect_success 'setup a tree with nested attributes' '
 	cat >.gitattributes <<-\EOF &&
 	[attr]mybinary -diff -text myattr=bin
@@ -57,25 +63,25 @@ test_expect_success 'setup a tree with nested attributes' '
 '
 
 test_expect_success 'one attr_check per thread, attributes from the work tree' '
-	test-tool attr-threads --prepare --threads=8 --rounds=5 \
+	test-tool attr-threads \
 		text eol diff ident myattr crlf <paths >out &&
 	grep "mismatches 0" out
 '
 
 test_expect_success 'one attr_check per thread, attributes from the index' '
-	test-tool attr-threads --prepare --checkout --threads=8 --rounds=5 \
+	test-tool attr-threads --checkout \
 		text eol diff ident myattr crlf <paths >out &&
 	grep "mismatches 0" out
 '
 
 test_expect_success 'one attr_check per thread, cold start' '
-	test-tool attr-threads --cold --prepare --threads=8 --rounds=5 \
+	test-tool attr-threads --cold \
 		text eol diff ident myattr crlf <paths >out &&
 	grep "mismatches 0" out
 '
 
 test_expect_success 'one attr_check per thread, cold start, from the index' '
-	test-tool attr-threads --cold --prepare --checkout --threads=8 --rounds=5 \
+	test-tool attr-threads --cold --checkout \
 		text eol diff ident myattr crlf <paths >out &&
 	grep "mismatches 0" out
 '
