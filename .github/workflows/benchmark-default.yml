@@ -1,0 +1,92 @@
+name: Default candidates for parallel checkout
+on: create
+permissions:
+  contents: read
+jobs:
+  build:
+    if: startsWith(github.ref, 'refs/heads/benchmark-default-')
+    runs-on: windows-2022
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        fetch-depth: 13
+        persist-credentials: false
+    - uses: git-for-windows/setup-git-for-windows-sdk@v2
+      with:
+        architecture: x86_64
+    - shell: bash
+      run: |
+        set -eo pipefail
+        for pair in base:2b8f67cf026274450a444a363100d33b45040298 cand:e6fa18aed2a29f0bc2720feee1004f4e19fd45de
+        do
+          name=${pair%:*}
+          git worktree add --detach "../build-$name" "${pair#*:}"
+          make -C "../build-$name" -j4 NO_RUST=1 NO_PERL=1 git.exe </dev/null 2>&1 | tail -12
+          mkdir -p "binaries/$name"
+          cp "../build-$name/git.exe" "binaries/$name/"
+        done
+    - uses: actions/upload-artifact@v7
+      with:
+        name: builds
+        path: binaries
+        if-no-files-found: error
+  compare:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+        workload: [node, flat]
+    runs-on: ${{ matrix.os }}
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    - uses: actions/download-artifact@v8
+      with:
+        name: builds
+        path: ${{ runner.temp }}/builds
+    - if: matrix.workload == 'node'
+      shell: bash
+      run: |
+        sh ci/benchmark-checkout-threads-fetch.sh node "$RUNNER_TEMP/repo.git"
+        git -C "$RUNNER_TEMP/repo.git" rev-parse 'bench^{commit}' > rev.txt
+    - uses: git-for-windows/setup-git-for-windows-sdk@v2
+      with:
+        architecture: x86_64
+    - shell: pwsh
+      env:
+        BENCH_SIZES: 50,100,200,500,1000,2000
+        BENCH_ROUNDS: 20
+        BENCH_CALIB_REPS: 0
+        BENCH_MAX_SECONDS: 2400
+      run: |
+        $b = "$env:RUNNER_TEMP\builds"
+        $target = "$env:GITHUB_WORKSPACE\..\trial"
+        [ordered]@{
+          version=$env:ImageVersion
+          logical=[Environment]::ProcessorCount
+          volume=(Get-Volume -DriveLetter $env:GITHUB_WORKSPACE[0]).FileSystem
+          realtime=(Get-MpComputerStatus -ErrorAction Continue).RealTimeProtectionEnabled
+        } | ConvertTo-Json | Set-Content environment.json
+        if ('${{ matrix.workload }}' -eq 'flat') {
+          node.exe ci\benchmark-parallel-checkout.cjs "$b\cand\git.exe" "$target"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item "$target\output\results.csv" .
+        } else {
+          python ci\benchmark-worker-memory.py --repo "$env:RUNNER_TEMP\repo.git" --ref bench `
+            --git base="$b\base" --git cand="$b\cand" `
+            --config "threads=checkout.useThreads=true" `
+            --config "adaptive=checkout.useThreads=true;env:GIT_TEST_CHECKOUT_ADAPTIVE=1" `
+            --rounds 7 --wt-root $target `
+            --label "${{ matrix.os }}-${{ matrix.workload }}" --out results.jsonl
+        }
+    - uses: actions/upload-artifact@v7
+      if: always()
+      with:
+        name: results-${{ matrix.os }}-${{ matrix.workload }}
+        path: |
+          environment.json
+          rev.txt
+          results.jsonl
+          results.csv
