@@ -32,7 +32,13 @@ test_checkout_workers () {
 	) &&
 
 	local workers="$(count_checkout_workers "$trace_file")" &&
-	test $workers -eq $expected_workers &&
+	if test -n "$GIT_TEST_CHECKOUT_ADAPTIVE"
+	then
+		# The adaptive experiment decides on its own whether threads start.
+		test $workers -eq 0 || test $workers -eq $expected_workers
+	else
+		test $workers -eq $expected_workers
+	fi &&
 	rm "$trace_file"
 } 8>&2 2>&4
 

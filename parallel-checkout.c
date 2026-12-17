@@ -20,6 +20,7 @@
 #include "odb/streaming.h"
 #include "symlinks.h"
 #include "thread-utils.h"
+#include "trace.h"
 #include "trace2.h"
 
 struct pc_worker {
@@ -784,6 +785,9 @@ static void *pc_writer_thread(void *data)
 			struct parallel_checkout_item *pc_item =
 				&parallel_checkout.items[i];
 
+			/* Written by write_probe_items() before the threads started. */
+			if (pc_item->status != PC_ITEM_PENDING)
+				continue;
 			write_pc_item(pc_item, t->state, &cache);
 			if (pc_item->status != PC_ITEM_COLLIDED)
 				done++;
@@ -886,6 +890,57 @@ static int use_threads(void)
 	return 0;
 }
 
+/*
+ * EXPERIMENT: an adaptive default. Write the first queued items in this
+ * thread and time each one. If most of them were slow, which is what a
+ * real-time scanner on the file system looks like, write the rest with
+ * threads right away. Otherwise keep writing in this thread, and only
+ * start threads once a large checkout has written its first files, so
+ * that small checkouts run the sequential code. Returns how many items
+ * were written here.
+ */
+#define PROBE_ITEMS 50
+#define PROBE_SLOW_US 500
+#define SEQUENTIAL_ITEMS 2000
+
+static size_t write_probe_items(struct checkout *state)
+{
+	size_t i, nr = parallel_checkout.nr, probe = PROBE_ITEMS, slow = 0;
+	size_t until;
+	int slow_us = git_env_ulong("GIT_TEST_CHECKOUT_SLOW_WRITE_US", PROBE_SLOW_US);
+
+	if (probe > nr)
+		probe = nr;
+	for (i = 0; i < probe; i++) {
+		struct parallel_checkout_item *pc_item = &parallel_checkout.items[i];
+		uint64_t start = getnanotime();
+
+		write_pc_item(pc_item, state, NULL);
+		if (getnanotime() - start >= (uint64_t)slow_us * 1000)
+			slow++;
+		if (pc_item->status != PC_ITEM_COLLIDED)
+			advance_progress_meter();
+	}
+	trace2_data_intmax("pcheckout", NULL, "adaptive/slow", slow);
+	if (2 * slow > probe)
+		return probe;
+
+	until = nr < SEQUENTIAL_ITEMS ? nr : SEQUENTIAL_ITEMS;
+	for (; i < until; i++) {
+		struct parallel_checkout_item *pc_item = &parallel_checkout.items[i];
+
+		write_pc_item(pc_item, state, NULL);
+		if (pc_item->status != PC_ITEM_COLLIDED)
+			advance_progress_meter();
+	}
+	return until;
+}
+
+static int adaptive_threads(void)
+{
+	return git_env_bool("GIT_TEST_CHECKOUT_ADAPTIVE", 0);
+}
+
 int run_parallel_checkout(struct checkout *state, int num_workers, int threshold,
 			  struct progress *progress, unsigned int *progress_cnt)
 {
@@ -904,7 +959,11 @@ int run_parallel_checkout(struct checkout *state, int num_workers, int threshold
 	if (num_workers <= 1 || parallel_checkout.nr < threshold) {
 		write_items_sequentially(state);
 	} else if (use_threads()) {
-		write_items_in_threads(state, num_workers);
+		size_t written = adaptive_threads() ? write_probe_items(state) : 0;
+
+		trace2_data_intmax("pcheckout", NULL, "adaptive/sequential", written);
+		if (written < parallel_checkout.nr)
+			write_items_in_threads(state, num_workers);
 	} else {
 		struct pc_worker *workers = setup_workers(state, num_workers);
 		gather_results_from_workers(workers, num_workers);
